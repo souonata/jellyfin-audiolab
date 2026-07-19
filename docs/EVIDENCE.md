@@ -69,12 +69,12 @@ dpkg apagou → **aplicação sem estilo nenhum**. Continua rejeitado.
 | | CT 203 (PRODUÇÃO) | CT 204 (STAGING) |
 |---|---|---|
 | Papel | servidor real do usuário — **não modificar** | descartável, testes destrutivos |
-| IP | 192.168.1.94:8096 | 192.168.1.117:8096 |
+| IP | production.example:8096 | staging.example:8096 |
 | Jellyfin | 10.11.11+deb13 | 10.11.11+deb13 (pinado, idêntico) |
 | Mídia | `/media` (ro) | `/media` (ro, mesma biblioteca) |
 | onboot | sim | **não** (não sobe sozinho após reboot) |
 
-Acesso: `ssh -i ~/.ssh/homelab_auto root@192.168.1.139` → `pct exec 204 -- bash -lc '...'`
+Acesso: `ssh -i ~/.ssh/homelab_auto root@hypervisor.example` → `pct exec 204 -- bash -lc '...'`
 Reset do staging: `apt-get install --reinstall jellyfin-web` (restaura web root pristino).
 
 ---
@@ -158,7 +158,7 @@ renderizado: **0.0004 dB**. O cálculo de headroom é confiável.
 
 ## E-003 — FASE 1: prova de processamento no servidor real **APROVADA**
 
-**Data:** 2026-07-19 · **Onde:** CT 203 (PRODUÇÃO), `http://192.168.1.94:8096`,
+**Data:** 2026-07-19 · **Onde:** CT 203 (PRODUÇÃO), `http://production.example:8096`,
 Chromium, usuário `popov`, FLAC direct-play (~900 kbps), `AudioContext` @48 kHz.
 **Modificações no servidor: ZERO.** Todo o spike rodou como JavaScript na página
 (equivalente a userscript). `localStorage` restaurado ao estado original no fim.
@@ -226,7 +226,7 @@ não-erro. **A correção P0-8 está confirmada por observação, não por argum
 
 ### Pendente da Fase 1 (não bloqueia o portão)
 
-- Reproduzir em `https://jelly.engnata.eu` (critério 5 — prova de que o túnel
+- Reproduzir em `https://jellyfin.example` (critério 5 — prova de que o túnel
   Cloudflare não introduz taint cross-origin).
 - Caso transcodificado (forçar cap de bitrate).
 - Terceira faixa (foram 2).
@@ -933,9 +933,9 @@ marcadores. Cópias de segurança em `/root/{index.html,config.json}.pre-audiola
 chamava `attachLimiter()`. A cadeia em produção estava sem proteção de pico. Só
 apareceu ao inspecionar o ambiente real em vez de confiar que as peças estavam ligadas.
 
-**2. `AudioWorklet` exige contexto seguro.** Em `http://192.168.1.94:8096` (LAN, sem
+**2. `AudioWorklet` exige contexto seguro.** Em `http://production.example:8096` (LAN, sem
 TLS) `ctx.audioWorklet` é **undefined**, então **não há limiter**. Em
-`https://jelly.engnata.eu` funciona. A degradação projetada atuou corretamente:
+`https://jellyfin.example` funciona. A degradação projetada atuou corretamente:
 headroom automático virou obrigatório e **recusa** ser desligado. Consequência
 prática: **para ter o limiter, use o endereço HTTPS**.
 
@@ -1051,7 +1051,7 @@ node tests/e2e-playback.mjs                    # controle: Jellyfin puro tem de 
 node tests/e2e-playback.mjs --expect-audiolab  # com AudioLab instalado
 ```
 
-Aponta para o staging (`https://192.168.1.117:8443`) e **recusa** rodar contra a
+Aponta para o staging (`https://staging.example:8443`) e **recusa** rodar contra a
 produção.
 
 ---
@@ -1086,7 +1086,7 @@ colado do console do usuário resolveu em uma linha:
 
 ```json
 {"s":"LOCAL_IDLE","snap":{"player":null,"playerInfo":null,"hasAudioElement":true,
- "currentSrc":"https://jelly.engnata.eu/Audio/38a8026.../universal?..."},"pbm":false}
+ "currentSrc":"https://jellyfin.example/Audio/38a8026.../universal?..."},"pbm":false}
 ```
 
 `pbm:false` — a varredura do runtime webpack (`main.js`) **não achou o playbackManager**.

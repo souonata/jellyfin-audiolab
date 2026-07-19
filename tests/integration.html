@@ -21,7 +21,7 @@ function eq(name, actual, expected){
   return ok;
 }
 
-const ORIGIN = 'https://jelly.engnata.eu';
+const ORIGIN = 'https://jellyfin.example';
 const base = { hasAudioElement:true, pageOrigin:ORIGIN, currentSrc:`${ORIGIN}/Audio/abc/universal?x=1`,
                crossOrigin:'anonymous', mediaSource:{IsRemote:false}, isSafari:false,
                hlsPlayerActive:false, remoteRouteActive:false };
@@ -46,7 +46,7 @@ eq('empty object -> LOCAL_IDLE (no player)', classify({}).state, State.LOCAL_IDL
 eq('mpv wrapped as htmlaudioplayer, no el',  classify(P('htmlaudioplayer',{hasAudioElement:false})).state, State.NOT_AUDIO_ELEMENT);
 eq('cross-origin, no crossOrigin attr',      classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
 eq('cross-origin WITH crossOrigin attr',     classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:'anonymous'})).state, State.LOCAL_HTML_AUDIO);
-eq('blob: src (hls.js on Chromium)',         classify(P('htmlaudioplayer',{currentSrc:'blob:https://jelly.engnata.eu/9f2'})).state, State.LOCAL_HTML_AUDIO);
+eq('blob: src (hls.js on Chromium)',         classify(P('htmlaudioplayer',{currentSrc:'blob:https://jellyfin.example/9f2'})).state, State.LOCAL_HTML_AUDIO);
 eq('HLS on Chromium is FINE',                classify(P('htmlaudioplayer',{currentSrc:`${ORIGIN}/x/master.m3u8`, isSafari:false})).state, State.LOCAL_HTML_AUDIO);
 eq('AirPlay route engaged',                  classify(P('htmlaudioplayer',{remoteRouteActive:true})).state, State.REMOTE_ROUTE);
 
@@ -69,7 +69,7 @@ eq('no player + playing + tainted stream still CORS_TAINTED',
 // this test asserted CORS_TAINTED here and was simply wrong about URL resolution.)
 eq('junk src resolves same-origin -> allowed', classify(P('htmlaudioplayer',{currentSrc:'::::', crossOrigin:null})).state, State.LOCAL_HTML_AUDIO);
 eq('protocol-relative to other host is caught', classify(P('htmlaudioplayer',{currentSrc:'//cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
-eq('http downgrade to other host is caught',  classify(P('htmlaudioplayer',{currentSrc:'http://192.168.1.94:8096/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
+eq('http downgrade to other host is caught',  classify(P('htmlaudioplayer',{currentSrc:'http://production.example:8096/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
 eq('REMOTE wins over everything else',       classify({...base, player:{id:'chromecast',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}, mediaSource:{IsRemote:true}}).state, State.REMOTE);
 
 head('Status text never claims "on" for an unprocessable state');

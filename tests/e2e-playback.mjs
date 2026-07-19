@@ -23,11 +23,6 @@
 
 import { chromium, webkit, devices } from 'playwright';
 
-// Staging terminates TLS with a self-signed cert so the page is a SECURE CONTEXT and
-// AudioWorklet exists — the code path only https:// users ever reached. Node's fetch
-// would refuse the cert; Playwright is told to ignore it separately.
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')
@@ -35,12 +30,24 @@ const arg = (name, dflt) => {
 };
 const flag = (name) => process.argv.includes(`--${name}`);
 
-const BASE = arg('base', 'https://192.168.1.117:8443');
-const USER = arg('user', 'labtest');
-const PASS = arg('pass', 'labtest123');
+// No defaults, and no credentials in the source. Point this at YOUR staging server:
+//   AUDIOLAB_TEST_BASE=https://staging.example:8443 //   AUDIOLAB_TEST_USER=... AUDIOLAB_TEST_PASS=... node tests/e2e-playback.mjs
+const BASE = arg('base', process.env.AUDIOLAB_TEST_BASE || '');
+const USER = arg('user', process.env.AUDIOLAB_TEST_USER || '');
+const PASS = arg('pass', process.env.AUDIOLAB_TEST_PASS || '');
 const ALBUM = arg('album', null);
 const EXPECT_AUDIOLAB = flag('expect-audiolab');
 const PLAY_SECONDS = Number(arg('seconds', 6));
+
+// A staging box usually terminates TLS with a self-signed certificate, and HTTPS is not
+// optional here: without a secure context AudioWorklet does not exist, the limiter never
+// loads, and the code path that only https:// users reach goes untested — which is
+// exactly how a production-only failure once survived this whole suite.
+//
+// Opt-in, and never on by default: silently disabling certificate verification for every
+// run is the kind of convenience that ends up in someone's CI against a real host.
+if (flag('insecure-tls')) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
 
 const AUTH_HEADER = 'MediaBrowser Client="audiolab-e2e", Device="e2e", DeviceId="audiolab-e2e-1", Version="1.0"';
 
@@ -64,8 +71,18 @@ async function main() {
   // ---- guardrail: never point this at production -----------------------------
   // The incident this test exists to prevent happened because staging existed and was
   // not used. Make that mistake impossible rather than merely discouraged.
-  if (/192\.168\.1\.94|jelly\.engnata\.eu/.test(BASE)) {
-    console.error('REFUSING: that is the production Jellyfin. This test only runs against staging.');
+  if (!BASE || !USER || !PASS) {
+    console.error('Set AUDIOLAB_TEST_BASE / _USER / _PASS (or pass --base/--user/--pass).');
+    console.error('This starts playback and changes settings, so point it at a DISPOSABLE');
+    console.error('staging server — never at the one you actually listen to.');
+    process.exit(2);
+  }
+  // Belt and braces for the mistake this project actually made: staging existed and was
+  // not used when it mattered most. Name your production host here.
+  const forbidden = (process.env.AUDIOLAB_TEST_FORBID_HOSTS || '')
+    .split(',').map((h) => h.trim()).filter(Boolean);
+  if (forbidden.some((h) => BASE.includes(h))) {
+    console.error(`REFUSING: ${BASE} matches AUDIOLAB_TEST_FORBID_HOSTS. Staging only.`);
     process.exit(2);
   }
 

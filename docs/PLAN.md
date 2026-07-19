@@ -22,7 +22,7 @@ The only real assets today are recon artifacts in the session scratchpad, which 
 | | |
 |---|---|
 | Server | Jellyfin 10.11.11+deb13, Debian 13, LXC CT 203, apt repo `repo.jellyfin.org/debian trixie main` |
-| Reachable | `http://192.168.1.94:8096` (LAN) and `https://jelly.engnata.eu` (Cloudflare Tunnel → cloudflared on VM 200 → **direct** to 192.168.1.94:8096, no body-rewriting proxy in path) |
+| Reachable | `http://production.example:8096` (LAN) and `https://jellyfin.example` (Cloudflare Tunnel → cloudflared on VM 200 → **direct** to production.example:8096, no body-rewriting proxy in path) |
 | Web root | `/usr/share/jellyfin/web`, `root:root 0755`; `index.html` `root:root 0644`, 5331 bytes |
 | Process | `jellyfin` uid 102, **all capability sets zero** (verified `/proc/<pid>/status`) — cannot write the web root |
 | Upgrades | Manual only — `unattended-upgrades` not installed |
@@ -231,7 +231,7 @@ Path C: if neither works → state `UNKNOWN`, build nothing, show an honest disa
 | **Server plugin doing the injection** | Impossible. `IPluginServiceRegistrator` gives only `IServiceCollection` — no `IApplicationBuilder`, no `IFileProvider`. Core devs on record: *"No, that is not supported."* On-disk-rewrite plugins additionally fail EACCES here (verified `runuser -u jellyfin -- test -w …` → rc=1 on both file and directory). |
 | **Custom CSS (branding or per-user)** | Rendered as `jsx("style", {children: cssText})` — a React **text node**. No tag breakout. Settled, not "probably." |
 | **Plugin dashboard config page** | Does execute inline `<script>` in the main SPA document (jQuery `appendTo` after the `<!--<script` un-commenting), but only when an **admin visits that page** and dies on F5. Useful as an installer UI / debug console; useless as delivery. |
-| **nginx `sub_filter` / Cloudflare Worker `HTMLRewriter`** | Both upgrade-proof, both **split-brain**: `cloudflared` (2026.6.1) does ingress routing only and cannot rewrite bodies, and `jelly.engnata.eu` goes straight to `192.168.1.94:8096`. Patching only the tunnel leaves LAN clients un-injected — a debugging tax with no benefit. |
+| **nginx `sub_filter` / Cloudflare Worker `HTMLRewriter`** | Both upgrade-proof, both **split-brain**: `cloudflared` (2026.6.1) does ingress routing only and cannot rewrite bodies, and `jellyfin.example` goes straight to `production.example:8096`. Patching only the tunnel leaves LAN clients un-injected — a debugging tax with no benefit. |
 | **Fork jellyfin-web** | Only justified if the EQ provably cannot coexist with `htmlAudioPlayer`. It can (Path A + B). Highest ongoing cost: inherit the whole 10.11.x → 10.12 rebase. |
 | **Server-side FFmpeg `-af` fallback for cast targets** | No supported hook (`-af` is emitted by `EncodingHelper.GetAudioFilterParam`; compiled audio-filter literals are `volume=`, 19 × `pan=`, `asetpts=` — plus a second `-af ebur128` site in the normalization task). Forcing it via an `EncoderAppPath` wrapper or Harmony patch **defeats direct play** (lossy re-encode of FLAC on a box with `HardwareAccelerationType=none`), gives **no realtime control** (every slider move restarts the stream), scales per-listener, and — decisively — **EQ settings cannot contribute to the transcode cache key**, so one user's EQ would be served to another from `/var/cache/jellyfin/transcodes`. **Hard out of scope; documented as a non-goal.** |
 
@@ -270,7 +270,7 @@ Every phase is gated on **measurable** criteria. "Measured" means an assertion i
 
 ### Phase 0 — Lab, harness, and the ability to break things safely
 **Objective:** be able to develop and test without ever touching CT 203.
-**Deliverables:** repo skeleton (esbuild, eslint, Playwright with chromium/firefox/webkit); pure-JS coefficient oracle ported from `scratchpad/eq.js` + `lin.js` into `dsp/`; a userscript dev harness (Violentmonkey, `@run-at document-start`, matching `192.168.1.94:8096` and `jelly.engnata.eu`); a **throwaway staging LXC** installed from the same apt repo pinned to `10.11.11+deb13`; `docs/EVIDENCE.md` recording every verbatim quote this plan depends on with its file path.
+**Deliverables:** repo skeleton (esbuild, eslint, Playwright with chromium/firefox/webkit); pure-JS coefficient oracle ported from `scratchpad/eq.js` + `lin.js` into `dsp/`; a userscript dev harness (Violentmonkey, `@run-at document-start`, matching `production.example:8096` and `jellyfin.example`); a **throwaway staging LXC** installed from the same apt repo pinned to `10.11.11+deb13`; `docs/EVIDENCE.md` recording every verbatim quote this plan depends on with its file path.
 **Done when:**
 1. `npm run test:dsp` boots headless Chromium, renders an `OfflineAudioContext`, exits 0.
 2. The userscript logs a version fingerprint on the live server (`jellyfin-web` build id parsed from a `<script src>` query, presence of `#reactRoot`, `.appfooter`, `audio.mediaPlayerAudio`) with **zero server modification**.
@@ -284,7 +284,7 @@ Every phase is gated on **measurable** criteria. "Measured" means an assertion i
 2. **Processing.** With the filter at +12 dB: post/pre energy ratio in the 900–1100 Hz bins ≥ **+10.0 dB**, and |ratio| ≤ **1.0 dB** at 100 Hz and 8 kHz.
 3. **Transparency.** With the filter at 0 dB: |post/pre| ≤ **0.2 dB** across 20 Hz–16 kHz.
 4. **Not-silent.** Post-analyser RMS > −60 dBFS for ≥95% of 1 s windows over 30 s (this *is* the watchdog predicate, exercised for real).
-5. **Both hosts.** Reproduced on `192.168.1.94:8096` **and** `jelly.engnata.eu` — proving the Cloudflare Tunnel introduces no cross-origin taint.
+5. **Both hosts.** Reproduced on `production.example:8096` **and** `jellyfin.example` — proving the Cloudflare Tunnel introduces no cross-origin taint.
 6. **Metadata reality check.** Logged for each track: `item.NormalizationGain`, `mediaSource.albumNormalizationGain`, `mediaSource.IsRemote`, resolved `elem.currentSrc`, whether it ends `.m3u8`, and whether `player._hlsPlayer` is set. This closes the album-gain contradiction and establishes the real direct-play/transcode ratio of this library.
 7. **Transcode case.** Repeat with a bitrate cap forcing transcode; record per browser.
 **Kill criterion:** if (2) cannot be achieved in Chromium on the live server, stop and re-plan the architecture.
