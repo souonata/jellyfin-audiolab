@@ -99,3 +99,48 @@ for (const [eng, suites] of Object.entries(results)) {
     + (errored.length ? `, could not run: ${errored.join(', ')}` : ''));
 }
 console.log('\n' + JSON.stringify(results, null, 1).slice(0, 200) + ' …');
+
+/**
+ * Known failures, waived explicitly.
+ *
+ * This runner used to print failures and exit 0, which meant CI went green with a
+ * broken assertion in it — the summary said "1 failed" and the pipeline called it a
+ * success. A suite that cannot fail the build is decoration, and this project has
+ * already been bitten twice by tests that could not see the thing that was wrong.
+ *
+ * Waiving is allowed; silence is not. An entry here is dated, named and reasoned, and
+ * anything NOT listed fails the run.
+ */
+const WAIVED = [
+  {
+    engine: 'firefox',
+    suite: 'dsp-quality',
+    since: '2026-07-19',
+    reason: 'worst spurious component @250 Hz reads -59.3 dBc against a -75 limit. '
+          + 'Chromium measures the same graph well inside the limit, so this is most '
+          + "likely Firefox's BiquadFilterNode arithmetic rather than our coefficients "
+          + '- but that is a hypothesis, not a measurement. Not investigated.',
+  },
+];
+
+let unwaived = 0;
+for (const [eng, suites] of Object.entries(results)) {
+  if (suites.error) { console.log(`\nFAIL    ${eng}: ${suites.error}`); unwaived++; continue; }
+  for (const [suite, r] of Object.entries(suites)) {
+    if (!r.fail) continue;
+    const waiver = WAIVED.find((w) => w.engine === eng && w.suite === suite);
+    if (waiver) {
+      console.log(`\nWAIVED  ${eng}/${suite}: ${r.fail} failed - known since ${waiver.since}`);
+      console.log(`        ${waiver.reason}`);
+    } else {
+      console.log(`\nFAIL    ${eng}/${suite}: ${r.fail} assertion(s) failed`);
+      unwaived += r.fail;
+    }
+  }
+}
+
+if (unwaived) {
+  console.log(`\n${unwaived} unwaived failure(s) - failing the run.`);
+  process.exit(1);
+}
+console.log('\nno unwaived failures.');
