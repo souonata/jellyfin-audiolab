@@ -1,6 +1,6 @@
 {
   "name": "jellyfin-audiolab",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "10-band equalizer, loudness normalization and peak limiter for Jellyfin web music playback (unofficial)",
   "directories": {
     "doc": "docs",

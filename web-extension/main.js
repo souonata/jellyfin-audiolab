@@ -14,7 +14,7 @@ import { EqButton, autoMount } from './ui/button.js';
 import { isProcessable, statusText } from './integration/classifier.js';
 import { resolveGain, Mode, DEFAULT_TARGET, AlbumGainCache } from '../dsp/loudness.js';
 
-const VERSION = '0.1.8';
+const VERSION = '0.1.9';
 
 async function start() {
   // bootstrap.js already ran its early claim on import and left the instance here.

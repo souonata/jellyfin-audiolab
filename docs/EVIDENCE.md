@@ -1361,3 +1361,42 @@ adicionado e o catálogo ainda não fora buscado. Repetir resolveu — vale sabe
 
 Produção (CT 203) migrada do `install.sh` para o plugin: `index.html` sem marcador,
 `dpkg --verify` limpo, hook do APT removido.
+
+---
+
+## E-023 — O CI estava verde sem executar nada (2026-07-19)
+
+O workflow passou duas vezes antes de eu olhar o log. Quando olhei:
+
+```
+preset-loudness ERROR: page.goto: NS_ERROR_CONNECTION_REFUSED
+chromium   0 assertions passed, 0 failed, could not run: measure, dsp-quality, ...
+webkit: launch failed
+```
+
+**Zero asserções executadas, marca verde.** Duas causas independentes, cada uma
+suficiente para tornar a suíte decorativa:
+
+1. **O runner nunca falhava.** Imprimia `1 FAILED` no resumo e saía com código 0. Uma
+   suíte que não pode reprovar o build não é verificação.
+2. **O runner dependia de um servidor externo** (`python -m http.server 8777`) que
+   funcionava na minha máquina porque estava sempre ligado, e que o CI jamais iniciou.
+
+Correções: o runner **serve o próprio repositório**, em **porta efêmera** — porta fixa
+colidiu com um servidor antigo logo na primeira execução, o que teria feito as suítes
+rodarem contra arquivos de outra pasta sem avisar. Falhas agora derrubam o build;
+a única conhecida do Firefox é dispensada por uma **entrada datada e justificada**, não
+por silêncio. Provado nos dois sentidos: verde com a dispensa, `exit 1` sem ela.
+
+Depois disso, o CI real:
+
+```
+chromium   189 assertions passed, 0 failed
+firefox    188 assertions passed, 1 failed   (dispensada, ver acima)
+webkit     189 assertions passed, 0 failed
+```
+
+**Achado colateral que vale:** o WebKit do runner Linux tem Web Audio completo e passa
+tudo — na minha máquina Windows ele pulava todas as suítes de áudio. O motor WebKit
+agora está genuinamente coberto. Isso **não** é o mesmo que Safari real no iOS, e o
+README continua dizendo isso.
