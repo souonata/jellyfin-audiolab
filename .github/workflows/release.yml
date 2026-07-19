@@ -39,11 +39,23 @@ jobs:
         with: { dotnet-version: '9.0.x' }
       - run: dotnet build plugin/Jellyfin.Plugin.AudioLab -c Release
 
+      # workflow_dispatch stops here: tests ran, bundle built, plugin compiled. That is
+      # a genuine dry run of everything except publishing.
+
+      # Everything below only makes sense for a tag. On a manual run GITHUB_REF_NAME is
+      # the branch name, which would have produced audiolab_main.zip and written
+      # "main.0" into the published manifest — a broken version that every Jellyfin
+      # polling this repository would then try to offer. Caught by running it once.
       - name: Package plugin
         id: pack
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -eu
           VERSION="${GITHUB_REF_NAME#v}"
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag '$GITHUB_REF_NAME' is not vMAJOR.MINOR.PATCH"; exit 1 ;;
+          esac
           OUT="audiolab_${VERSION}.zip"
           STAGE=$(mktemp -d)
           cp plugin/Jellyfin.Plugin.AudioLab/bin/Release/net9.0/Jellyfin.Plugin.AudioLab.dll "$STAGE/"
@@ -57,6 +69,7 @@ jobs:
           echo "file=$OUT"                            >> "$GITHUB_OUTPUT"
 
       - name: Update repository manifest
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           node build/manifest.mjs \
             --version "${{ steps.pack.outputs.version }}" \
@@ -69,6 +82,7 @@ jobs:
           git push origin HEAD:main
 
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
             ${{ steps.pack.outputs.file }}
