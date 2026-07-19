@@ -1,0 +1,178 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — DSP measurement harness</title>
+<style>
+  body { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; margin: 1.5rem; background:#111; color:#ddd; }
+  pre { white-space: pre-wrap; }
+  .pass { color:#4caf50 } .fail { color:#ff5252 } .info { color:#64b5f6 } h2 { color:#fff; font-size:14px; margin:1.2em 0 .3em }
+</style>
+<h1 style="font-size:15px">AudioLab DSP measurement harness</h1>
+<pre id="out">running…</pre>
+
+<script type="module">
+import { biquadCoeffs, magnitudeAt, chainResponseDb } from '../dsp/coeffs.js';
+import { buildBands, chainCoeffs, autoHeadroom, CENTER_FREQUENCIES, DEFAULT_Q } from '../dsp/bands.js';
+
+const out = document.getElementById('out');
+const lines = [];
+const results = { suites: [], pass: 0, fail: 0 };
+function log(s = '', cls) { lines.push(cls ? `<span class="${cls}">${s}</span>` : s); out.innerHTML = lines.join('\n'); }
+function head(s) { log(`\n<h2>${s}</h2>`); }
+function check(name, actual, op, limit, unit = 'dB') {
+  const ok = op === '<=' ? actual <= limit : actual >= limit;
+  ok ? results.pass++ : results.fail++;
+  results.suites.push({ name, actual, op, limit, ok });
+  log(`  ${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(52)} ${actual.toFixed(4)} ${unit} (${op} ${limit})`, ok ? 'pass' : 'fail');
+  return ok;
+}
+
+/** Exact transfer function at one frequency, from a rendered impulse response. */
+function dftAt(ir, freqHz, sampleRate) {
+  const w = (2 * Math.PI * freqHz) / sampleRate;
+  let re = 0, im = 0;
+  for (let n = 0; n < ir.length; n++) { const a = w * n; re += ir[n] * Math.cos(a); im -= ir[n] * Math.sin(a); }
+  return Math.sqrt(re * re + im * im);
+}
+
+/** Render an impulse through a biquad chain and return the impulse response. */
+async function renderIR(bands, gainsDb, sampleRate, N = 32768) {
+  const ctx = new OfflineAudioContext(1, N, sampleRate);
+  const buf = ctx.createBuffer(1, N, sampleRate);
+  buf.getChannelData(0)[0] = 1;
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  let node = src;
+  for (const b of bands) {
+    const f = ctx.createBiquadFilter();
+    f.type = b.type; f.frequency.value = b.frequencyHz; f.Q.value = b.q;
+    f.gain.value = gainsDb[b.index];
+    node.connect(f); node = f;
+  }
+  node.connect(ctx.destination);
+  src.start();
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+/** Native getFrequencyResponse for the same chain, summed in dB. */
+function nativeResponseDb(bands, gainsDb, sampleRate, freqs) {
+  const ctx = new OfflineAudioContext(1, 128, sampleRate);
+  const total = new Float64Array(freqs.length);
+  const f32 = new Float32Array(freqs);
+  const mag = new Float32Array(freqs.length), phase = new Float32Array(freqs.length);
+  for (const b of bands) {
+    const f = ctx.createBiquadFilter();
+    f.type = b.type; f.frequency.value = b.frequencyHz; f.Q.value = b.q; f.gain.value = gainsDb[b.index];
+    f.getFrequencyResponse(f32, mag, phase);
+    for (let i = 0; i < freqs.length; i++) total[i] += 20 * Math.log10(Math.max(mag[i], 1e-12));
+  }
+  return total;
+}
+
+const SR = 48000;
+const zeros = () => new Array(10).fill(0);
+const flat = zeros();
+const allUp = new Array(10).fill(12);
+
+log(`context sampleRate for offline tests: ${SR} Hz`, 'info');
+log(`topology: 9x peaking + highshelf @16k, Q=${DEFAULT_Q.toFixed(4)}`, 'info');
+
+// ── T1: analytic oracle vs the browser's own getFrequencyResponse ──────────────
+// Gate: Phase 2 criterion 3 (<= 0.01 dB). If this fails, the UI curve and the
+// headroom math are lying about what the audio is doing.
+head('T1 — analytic model vs native getFrequencyResponse');
+{
+  const bands = buildBands();
+  const freqs = []; for (let i = 0; i < 200; i++) freqs.push(20 * Math.pow(1000, i / 199));
+  for (const [label, gains] of [['all +12', allUp], ['V-shape', [8,6,3,0,-3,-3,0,3,6,8]], ['single 1k +12', [0,0,0,0,0,12,0,0,0,0]]]) {
+    const mine = chainResponseDb(chainCoeffs(bands, gains, SR), freqs, SR);
+    const native = nativeResponseDb(bands, gains, SR, freqs);
+    let maxDev = 0; for (let i = 0; i < freqs.length; i++) maxDev = Math.max(maxDev, Math.abs(mine[i] - native[i]));
+    check(`max deviation [${label}]`, maxDev, '<=', 0.01);
+  }
+}
+
+// ── T2: flat transparency, measured through real rendered audio ───────────────
+// Not the analytic model — the actual BiquadFilterNodes at gain=0.
+head('T2 — flat transparency (rendered impulse, all bands 0 dB)');
+{
+  const bands = buildBands();
+  const ir = await renderIR(bands, flat, SR);
+  let maxErr = 0;
+  for (let n = 0; n < ir.length; n++) maxErr = Math.max(maxErr, Math.abs(ir[n] - (n === 0 ? 1 : 0)));
+  const errDb = 20 * Math.log10(Math.max(maxErr, 1e-20));
+  check('max |out - in| of impulse response', errDb, '<=', -100);
+}
+
+// ── T3: center accuracy — does the slider deliver what it promises? ───────────
+head('T3 — delivered gain at band centers (rendered)');
+{
+  const bands = buildBands();
+  const { solveBandGains } = await import('../dsp/solver.js');
+
+  // (a) the NAIVE mapping — filter gain := slider value. Reported, never gated:
+  //     it is wrong by design and exists to show why the solver has to exist.
+  for (const [label, gains] of [['all +12', allUp], ['all -12', new Array(10).fill(-12)]]) {
+    const ir = await renderIR(bands, gains, SR);
+    let worst = 0, worstF = 0;
+    for (const f of CENTER_FREQUENCIES) {
+      const err = Math.abs(20 * Math.log10(dftAt(ir, f, SR)) - gains[0]);
+      if (err > worst) { worst = err; worstF = f; }
+    }
+    log(`  (info) naive mapping [${label}]: off by ${worst.toFixed(2)} dB @${worstF} Hz`, 'info');
+  }
+
+  // (b) the SHIPPED path — solve, then render. This is what gets gated.
+  for (const [label, want] of [['all +12', allUp], ['all -12', new Array(10).fill(-12)],
+                               ['V-shape', [8,6,3,0,-3,-3,0,3,6,8]]]) {
+    const solved = solveBandGains(bands, want, SR).gainsDb;
+    const ir = await renderIR(bands, solved, SR);
+    let worst = 0, worstF = 0;
+    CENTER_FREQUENCIES.forEach((f, i) => {
+      const err = Math.abs(20 * Math.log10(dftAt(ir, f, SR)) - want[i]);
+      if (err > worst) { worst = err; worstF = f; }
+    });
+    check(`solved center error [${label}] (@${worstF} Hz)`, worst, '<=', 0.25);
+  }
+}
+
+// ── T4: the edge bands the critique says nobody was testing (P0-2 / P0-3) ─────
+head('T4 — EDGE BANDS (untested by every prior acceptance window)');
+{
+  const b1Peak  = buildBands({ lowBandType: 'peaking'  });
+  const b1Shelf = buildBands({ lowBandType: 'lowshelf' });
+  const g = zeros(); g[0] = 12;
+  const irP = await renderIR(b1Peak, g, SR), irS = await renderIR(b1Shelf, g, SR);
+  log('  band 1 set to +12 dB — what actually arrives at sub-bass:', 'info');
+  for (const f of [10, 20, 25, 31]) {
+    const p = 20 * Math.log10(dftAt(irP, f, SR)), s = 20 * Math.log10(dftAt(irS, f, SR));
+    log(`    ${String(f).padStart(3)} Hz    peaking ${p.toFixed(2).padStart(6)} dB    lowshelf ${s.toFixed(2).padStart(6)} dB`);
+  }
+  const hiShelf = buildBands({ highBandType: 'highshelf' });
+  const hiPeak  = buildBands({ highBandType: 'peaking'   });
+  const g10 = zeros(); g10[9] = 12;
+  const irHS = await renderIR(hiShelf, g10, SR), irHP = await renderIR(hiPeak, g10, SR);
+  log('  band 10 set to +12 dB — what actually arrives at the top:', 'info');
+  for (const f of [8000, 12000, 16000, 18000, 20000]) {
+    const s = 20 * Math.log10(dftAt(irHS, f, SR)), p = 20 * Math.log10(dftAt(irHP, f, SR));
+    log(`    ${String(f).padStart(5)} Hz  highshelf ${s.toFixed(2).padStart(6)} dB    peaking ${p.toFixed(2).padStart(6)} dB`);
+  }
+}
+
+// ── T5: headroom — does the analytic peak match the rendered peak? ────────────
+head('T5 — auto headroom vs measured peak');
+{
+  const bands = buildBands();
+  const { peakDb, preampDb, peakFreqHz } = autoHeadroom(bands, allUp, SR);
+  const ir = await renderIR(bands, allUp, SR);
+  let measuredPeak = -Infinity;
+  for (let i = 0; i < 400; i++) {
+    const f = 20 * Math.pow(1000, i / 399);
+    measuredPeak = Math.max(measuredPeak, 20 * Math.log10(dftAt(ir, f, SR)));
+  }
+  log(`  analytic peak ${peakDb.toFixed(3)} dB @ ${peakFreqHz.toFixed(0)} Hz -> preamp ${preampDb.toFixed(3)} dB`, 'info');
+  check('analytic peak vs rendered peak', Math.abs(peakDb - measuredPeak), '<=', 0.05);
+}
+
+head(results.fail === 0 ? `ALL ${results.pass} GATES PASSED` : `${results.fail} FAILED, ${results.pass} passed`);
+window.__RESULTS__ = results;
+document.title = results.fail === 0 ? 'PASS' : 'FAIL';
+</script>

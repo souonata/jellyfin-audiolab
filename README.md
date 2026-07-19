@@ -1,0 +1,100 @@
+# AudioLab for Jellyfin
+
+A 10-band equalizer, loudness normalization and a peak limiter for Jellyfin's **web
+music player**. All audio processing happens in your browser; the server only delivers
+the code.
+
+Unofficial. Not affiliated with or endorsed by the Jellyfin project.
+
+---
+
+## Install
+
+**As a Jellyfin plugin** — Dashboard → Plugins → Repositories → **+**:
+
+```
+https://raw.githubusercontent.com/souonata/jellyfin-audiolab/main/manifest.json
+```
+
+Install **AudioLab**, restart Jellyfin, hard-refresh the browser. The plugin never
+writes to `jellyfin-web`: it adds its script tag to `index.html` as the response is
+written, so a server upgrade cannot wipe it and a read-only web root (most Docker
+installs) is not a problem.
+
+**As a userscript** — install `audiolab.user.js` from the
+[latest release](https://github.com/souonata/jellyfin-audiolab/releases) in Tampermonkey
+or Violentmonkey. Same code, no server access required. This is the only option on a
+server you do not administer.
+
+## Use HTTPS
+
+`AudioWorklet`, which the peak limiter is built on, exists only in a secure context.
+Over plain `http://` the equalizer still works, but the limiter does not load — and
+because headroom then falls back to a conservative peak-safe rule, **presets sound
+audibly quieter** (measured: −2.6 LU versus −0.04 LU for the Rock preset).
+
+---
+
+## What it actually does
+
+**The equalizer is not a row of independent filters.** Ten octave-spaced bands overlap,
+so setting every slider to +6 dB in the naive way produces up to **+12.4 dB** at some
+frequencies — a measured 6.4 dB error. AudioLab solves the interaction matrix with
+Levenberg–Marquardt so the *measured* response matches the curve you drew: worst-case
+deviation **0.0085 dB** across the audible band.
+
+**Loudness is matched, not merely protected.** Automatic headroom used to come from the
+peak of the response, which is the right question for clipping and the wrong one for
+level — every preset came out several dB quieter than flat, and quieter reliably reads
+as worse. Compensation is now computed the way BS.1770 hears it (K-weighting over a pink
+spectrum). Measured against flat: Rock −0.04 LU, Pop −0.08 LU, Bass Boost +0.16 LU.
+
+**The limiter is a real lookahead limiter**, not a clipper: min-filter → box-average →
+one-pole release, with the delay line proven at L−1 samples. Zero samples above the
+ceiling on a full-scale sweep.
+
+**It degrades honestly.** Casting, AirPlay, a CORS-tainted stream, HLS on Safari — the
+button greys out and says why, rather than pretending to work. And if the graph ever
+emits silence while playback continues, the watchdog abandons the chain and wires audio
+straight through: you lose the equalizer, never your music.
+
+Every number above is reproducible. `docs/EVIDENCE.md` records the measurement, the date
+and the command for each one, including the ones that proved me wrong.
+
+## What is NOT tested
+
+Being specific matters more than sounding confident:
+
+- **Real iOS Safari and real Android browsers.** Emulated mobile passes the full suite;
+  a user reported silence on a physical phone that I could not reproduce. The bypass
+  above exists because of that report. If it happens to you, please open an issue.
+- **Physical Chromecast / AirPlay hardware.** The classifier's remote-device paths are
+  unit-tested against synthetic snapshots only.
+- **Docker.** The request-time injection is designed for it and should work; nobody has
+  run it there yet.
+- **Jellyfin other than 10.11.x.** DOM anchors in `jellyfin-web` are a moving target.
+- **Firefox spectral purity**: one assertion fails (−59.3 dBc against a −75 limit) and
+  has not been investigated.
+
+## Develop
+
+```bash
+npm install
+node tests/run-matrix.mjs                    # DSP + unit suites, Chromium/Firefox/WebKit
+node build/bundle.mjs                        # dist/audiolab.js and dist/audiolab.user.js
+npm run build:plugin                         # bundle + dotnet build
+
+# End-to-end against a REAL Jellyfin (staging only — it refuses production hosts)
+node tests/e2e-playback.mjs                             # control: plain Jellyfin must pass
+node tests/e2e-playback.mjs --expect-audiolab           # with AudioLab installed
+node tests/e2e-playback.mjs --expect-audiolab --mobile  # phone layout
+```
+
+The end-to-end test exists because roughly 240 unit assertions across three engines
+passed while this project broke playback on a live server — twice. Every defect was an
+integration or ordering problem that no unit test was shaped to see. If you change
+anything on the media path, that test is the one that matters.
+
+## Licence
+
+MIT. See `LICENSE`.

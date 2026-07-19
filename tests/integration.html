@@ -1,0 +1,232 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — Phase 3 integration tests</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+</style>
+<h1 style="font-size:14px">Phase 3 — classifier &amp; watchdog</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { classify, statusText, State, isProcessable } from '../web-extension/integration/classifier.js';
+import { SilenceWatchdog, Verdict } from '../web-extension/integration/watchdog.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+function eq(name, actual, expected){
+  const ok = actual === expected; ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(52)} ${String(actual)}${ok?'':`  (expected ${expected})`}`, ok?'pass':'fail');
+  return ok;
+}
+
+const ORIGIN = 'https://jelly.engnata.eu';
+const base = { hasAudioElement:true, pageOrigin:ORIGIN, currentSrc:`${ORIGIN}/Audio/abc/universal?x=1`,
+               crossOrigin:'anonymous', mediaSource:{IsRemote:false}, isSafari:false,
+               hlsPlayerActive:false, remoteRouteActive:false };
+const P = (id, extra={}) => ({ ...base, player:{id, isLocalPlayer:true}, playerInfo:{isLocalPlayer:true}, ...extra });
+
+// ── criterion 1: the 10 synthetic states ────────────────────────────────────
+head('Classifier — 10 synthetic player states (criterion 1)');
+eq('1  htmlaudioplayer, local, direct play', classify(P('htmlaudioplayer')).state, State.LOCAL_HTML_AUDIO);
+eq('2  htmlvideoplayer',                     classify(P('htmlvideoplayer')).state, State.NOT_AUDIO_ELEMENT);
+eq('3  youtubeplayer',                       classify(P('youtubeplayer')).state, State.NOT_AUDIO_ELEMENT);
+eq('4  mpvaudioplayer (no element)',         classify(P('mpvaudioplayer',{hasAudioElement:false})).state, State.NOT_AUDIO_ELEMENT);
+eq('5  chromecast (isLocalPlayer:false)',    classify({...base, player:{id:'chromecast',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}}).state, State.REMOTE);
+eq('6  remoteplayer (isLocalPlayer:false)',  classify({...base, player:{id:'remoteplayer',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}}).state, State.REMOTE);
+eq('7  no player at all',                    classify({...base, player:null, playerInfo:null}).state, State.LOCAL_IDLE);
+eq('8  unknown player id',                   classify(P('somethingNew')).state, State.NOT_AUDIO_ELEMENT);
+eq('9  IsRemote media source',               classify(P('htmlaudioplayer',{mediaSource:{IsRemote:true}})).state, State.CORS_TAINTED);
+eq('10 Safari + HLS',                        classify(P('htmlaudioplayer',{isSafari:true, currentSrc:`${ORIGIN}/x/master.m3u8`})).state, State.HLS_ON_WEBKIT);
+
+head('Classifier — fail-closed & edge cases');
+eq('garbage snapshot -> UNKNOWN',            classify(null).state, State.UNKNOWN);
+eq('empty object -> LOCAL_IDLE (no player)', classify({}).state, State.LOCAL_IDLE);
+eq('mpv wrapped as htmlaudioplayer, no el',  classify(P('htmlaudioplayer',{hasAudioElement:false})).state, State.NOT_AUDIO_ELEMENT);
+eq('cross-origin, no crossOrigin attr',      classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
+eq('cross-origin WITH crossOrigin attr',     classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:'anonymous'})).state, State.LOCAL_HTML_AUDIO);
+eq('blob: src (hls.js on Chromium)',         classify(P('htmlaudioplayer',{currentSrc:'blob:https://jelly.engnata.eu/9f2'})).state, State.LOCAL_HTML_AUDIO);
+eq('HLS on Chromium is FINE',                classify(P('htmlaudioplayer',{currentSrc:`${ORIGIN}/x/master.m3u8`, isSafari:false})).state, State.LOCAL_HTML_AUDIO);
+eq('AirPlay route engaged',                  classify(P('htmlaudioplayer',{remoteRouteActive:true})).state, State.REMOTE_ROUTE);
+
+// playbackManager unresolved (observed on a live server: the webpack scan came up
+// empty and the button greyed itself out mid-track). The element is then the only
+// witness — and it must still fail closed for every remote case.
+eq('no player + element playing -> processable',
+   classify({...base, player:null, playerInfo:null, elementPlaying:true}).state, State.LOCAL_HTML_AUDIO);
+eq('no player + element idle -> LOCAL_IDLE',
+   classify({...base, player:null, playerInfo:null, elementPlaying:false}).state, State.LOCAL_IDLE);
+eq('no player + playing + external route -> REMOTE_ROUTE',
+   classify({...base, player:null, elementPlaying:true, remoteRouteActive:true}).state, State.REMOTE_ROUTE);
+eq('no player + playing + remote info still REMOTE',
+   classify({...base, player:null, playerInfo:{isLocalPlayer:false}, elementPlaying:true}).state, State.REMOTE);
+eq('no player + playing + tainted stream still CORS_TAINTED',
+   classify({...base, player:null, elementPlaying:true,
+             currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:null}).state, State.CORS_TAINTED);
+// A junk-looking src is NOT hostile: with a valid base it resolves as a relative
+// path against our own origin, which is same-origin and safe. (An earlier version of
+// this test asserted CORS_TAINTED here and was simply wrong about URL resolution.)
+eq('junk src resolves same-origin -> allowed', classify(P('htmlaudioplayer',{currentSrc:'::::', crossOrigin:null})).state, State.LOCAL_HTML_AUDIO);
+eq('protocol-relative to other host is caught', classify(P('htmlaudioplayer',{currentSrc:'//cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
+eq('http downgrade to other host is caught',  classify(P('htmlaudioplayer',{currentSrc:'http://192.168.1.94:8096/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
+eq('REMOTE wins over everything else',       classify({...base, player:{id:'chromecast',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}, mediaSource:{IsRemote:true}}).state, State.REMOTE);
+
+head('Status text never claims "on" for an unprocessable state');
+{
+  let leaked = 0;
+  for (const st of Object.values(State)) {
+    const txt = statusText(st, { eqEnabled:true, presetName:'Rock' });
+    const claimsOn = /Preset:|Manual EQ/.test(txt);
+    if (!isProcessable(st) && claimsOn) { leaked++; log(`    LEAK ${st} -> "${txt}"`, 'fail'); }
+  }
+  eq('states that falsely claim EQ is active', leaked, 0);
+  log(`    e.g. REMOTE -> "${statusText(State.REMOTE,{eqEnabled:true,presetName:'Rock'})}"`, 'info');
+}
+
+// ── watchdog: must alarm on real faults, and NOT on quiet music ──────────────
+head('Watchdog — true fault raises the alarm');
+{
+  let t = 0, alarmed = null;
+  const wd = new SilenceWatchdog({
+    sample: () => ({ currentTime: (t += 0.5), paused:false, muted:false, volume:1, ctxState:'running', peak:0 }),
+    alarmAfterMs: 3000, onAlarm: (i) => { alarmed = i; },
+  });
+  let v; for (let i=0;i<8;i++) v = wd.tick(500);
+  eq('verdict after 4 s of true silence', v, Verdict.ALARM);
+  eq('onAlarm fired exactly once', alarmed ? 1 : 0, 1);
+  eq('alarm not raised before threshold', wd.silentMs >= 3000, true);
+}
+
+head('Watchdog — the FALSE ALARMS the naive predicate would have produced');
+{
+  // (a) classical pianissimo: peak tiny but non-zero. -80 dBFS would trip an RMS gate.
+  let t=0; let alarms=0;
+  const quiet = new SilenceWatchdog({
+    sample: () => ({ currentTime:(t+=0.5), paused:false, muted:false, volume:1, ctxState:'running', peak:1e-4 }),
+    onAlarm: () => alarms++,
+  });
+  let v; for (let i=0;i<20;i++) v = quiet.tick(500);
+  eq('(a) very quiet music over 10 s', v, Verdict.OK);
+  eq('(a) false alarms', alarms, 0);
+
+  // (b) the real E-003 case: queue ended. paused, time frozen, digital silence.
+  let alarms2=0;
+  const ended = new SilenceWatchdog({
+    sample: () => ({ currentTime:0, paused:true, muted:false, volume:1, ctxState:'running', peak:0 }),
+    onAlarm: () => alarms2++,
+  });
+  let v2; for (let i=0;i<20;i++) v2 = ended.tick(500);
+  eq('(b) queue ended (E-003 scenario)', v2, Verdict.NOT_PLAYING);
+  eq('(b) false alarms', alarms2, 0);
+
+  // (c) muted by the user
+  let alarms3=0; let t3=0;
+  const muted = new SilenceWatchdog({
+    sample: () => ({ currentTime:(t3+=0.5), paused:false, muted:true, volume:1, ctxState:'running', peak:0 }),
+    onAlarm: () => alarms3++,
+  });
+  let v3; for (let i=0;i<20;i++) v3 = muted.tick(500);
+  eq('(c) user muted', v3, Verdict.NOT_PLAYING);
+  eq('(c) false alarms', alarms3, 0);
+
+  // (d) context suspended: its own condition, its own fix (a user gesture)
+  let alarms4=0; let t4=0;
+  const susp = new SilenceWatchdog({
+    sample: () => ({ currentTime:(t4+=0.5), paused:false, muted:false, volume:1, ctxState:'suspended', peak:0 }),
+    onAlarm: () => alarms4++,
+  });
+  let v4; for (let i=0;i<20;i++) v4 = susp.tick(500);
+  eq('(d) AudioContext suspended', v4, Verdict.CONTEXT_SUSPENDED);
+  eq('(d) false alarms', alarms4, 0);
+
+  // (e) silent intro while the element is stalled (time not advancing)
+  let alarms5=0;
+  const stalled = new SilenceWatchdog({
+    sample: () => ({ currentTime:12.5, paused:false, muted:false, volume:1, ctxState:'running', peak:0 }),
+    onAlarm: () => alarms5++,
+  });
+  let v5; for (let i=0;i<20;i++) v5 = stalled.tick(500);
+  eq('(e) buffering / stalled element', v5, Verdict.NOT_PLAYING);
+  eq('(e) false alarms', alarms5, 0);
+}
+
+head('Watchdog — recovery and reset');
+{
+  let t=0, broken=true, recovered=0;
+  const wd = new SilenceWatchdog({
+    sample: () => ({ currentTime:(t+=0.5), paused:false, muted:false, volume:1, ctxState:'running', peak: broken?0:0.3 }),
+    alarmAfterMs:3000, onRecover: () => recovered++,
+  });
+  for (let i=0;i<8;i++) wd.tick(500);
+  eq('alarming while broken', wd.isAlarming, true);
+  broken = false;
+  const v = wd.tick(500);
+  eq('verdict once audio returns', v, Verdict.OK);
+  eq('alarm cleared', wd.isAlarming, false);
+  eq('onRecover fired', recovered, 1);
+
+  const wd2 = new SilenceWatchdog({ sample: () => ({ currentTime:5, paused:false, muted:false, volume:1, ctxState:'running', peak:0 }), alarmAfterMs:1000 });
+  wd2.tick(500); wd2.reset();
+  eq('reset clears accumulator (track change)', wd2.silentMs, 0);
+}
+
+// ── normalization takeover / restore (PLAN-CRITIQUE P1-11) ──────────────────
+head('Normalization takeover — restore must be exact (P1-11)');
+{
+  const { normalization } = await import('../web-extension/integration/claim.js');
+  const mem = () => { const m = new Map(); return {
+    getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k,v) => m.set(k,String(v)),
+    removeItem: k => m.delete(k), get length(){return m.size;}, key: i => [...m.keys()][i],
+    _dump: () => Object.fromEntries(m) }; };
+  const UID = '515d5f7c29c647048eae2a5e9cabb802', KEY = UID + '-selectAudioNormalization';
+
+  // Case 1: the real-world default — key ABSENT, which jellyfin-web reads as ON.
+  let s = mem();
+  eq('absent reads as null (=> ON by default)', normalization.read(s, UID), null);
+  normalization.takeOver(s, UID);
+  eq('after takeover key is "Off"', s.getItem(KEY), 'Off');
+  normalization.restore(s, UID);
+  eq('restore REMOVES the key (not "Off")', s.getItem(KEY), null);
+  eq('prior marker cleaned up', s.getItem('audiolab.priorNormalization'), null);
+
+  // Case 2: user had explicitly chosen AlbumGain — must come back as AlbumGain.
+  s = mem(); s.setItem(KEY, 'AlbumGain');
+  normalization.takeOver(s, UID);
+  eq('explicit value overwritten with Off', s.getItem(KEY), 'Off');
+  normalization.restore(s, UID);
+  eq('restore returns the explicit value', s.getItem(KEY), 'AlbumGain');
+
+  // Case 3: takeover twice must not overwrite the remembered prior with "Off".
+  s = mem(); s.setItem(KEY, 'TrackGain');
+  normalization.takeOver(s, UID);
+  normalization.takeOver(s, UID);
+  normalization.restore(s, UID);
+  eq('double takeover still restores correctly', s.getItem(KEY), 'TrackGain');
+
+  // Case 4: restore is idempotent — uninstall may run twice.
+  s = mem(); normalization.takeOver(s, UID);
+  normalization.restore(s, UID); normalization.restore(s, UID);
+  eq('restore is idempotent', s.getItem(KEY), null);
+
+  // Case 5: prior belonging to another user must not be applied to this one.
+  s = mem();
+  s.setItem('audiolab.priorNormalization', JSON.stringify({ userId:'someoneelse', value:'AlbumGain' }));
+  s.setItem(KEY, 'Off');
+  normalization.restore(s, UID);
+  eq('other user’s prior is not applied', s.getItem(KEY), null);
+
+  // Case 6: corrupt marker must not throw.
+  s = mem(); s.setItem('audiolab.priorNormalization', '{not json'); s.setItem(KEY, 'Off');
+  let threw = false; try { normalization.restore(s, UID); } catch { threw = true; }
+  eq('corrupt prior marker does not throw', threw, false);
+
+  // Case 7: deep-link fallback — find user ids from storage alone.
+  s = mem(); s.setItem(KEY, 'Off'); s.setItem('other-user-selectAudioNormalization', 'TrackGain');
+  eq('findUserIds discovers both users', normalization.findUserIds(s).length, 2);
+}
+
+head(fail === 0 ? `ALL ${pass} ASSERTIONS PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__ = { pass, fail };
+document.title = fail === 0 ? 'PASS' : 'FAIL';
+</script>

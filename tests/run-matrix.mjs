@@ -1,0 +1,101 @@
+/**
+ * Cross-browser matrix runner.
+ *
+ * Every measurement in EVIDENCE.md up to this point was taken in Chromium. That is
+ * a real gap, not a formality: the DSP claims rest on Blink implementation details
+ * (double-precision biquad state, output clamping, cancelAndHoldAtTime behaviour),
+ * and Gecko and WebKit are separate implementations that are free to differ.
+ *
+ * This loads the same suites in Chromium, Firefox and WebKit and reports each one's
+ * numbers. Divergence is DATA, not automatically a failure -- the point is to find
+ * out, and to say so honestly in the compatibility matrix.
+ *
+ * Usage:  python -m http.server 8777   (from the repo root)
+ *         node tests/run-matrix.mjs
+ */
+
+import { chromium, firefox, webkit } from 'playwright';
+
+const BASE = process.env.AUDIOLAB_BASE || 'http://127.0.0.1:8777';
+const SUITES = [
+  ['measure', '/tests/measure.html'],
+  ['dsp-quality', '/tests/dsp-quality.html'],
+  ['integration', '/tests/integration.html'],
+  ['loudness', '/tests/loudness.html'],
+  ['preset-loudness', '/tests/preset-loudness.html'],
+  ['limiter', '/tests/limiter.html'],
+  ['ui', '/tests/ui.html'],
+];
+const ENGINES = [['chromium', chromium], ['firefox', firefox], ['webkit', webkit]];
+
+const results = {};
+
+for (const [engineName, engine] of ENGINES) {
+  results[engineName] = {};
+  let browser;
+  try {
+    browser = await engine.launch();
+  } catch (err) {
+    console.log(`\n### ${engineName}: could not launch (${err.message.split('\n')[0]})`);
+    results[engineName] = { error: 'launch failed' };
+    continue;
+  }
+  console.log(`\n### ${engineName} ${browser.version?.() ?? ''}`);
+
+  for (const [name, path] of SUITES) {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e).slice(0, 160)));
+
+    try {
+      await page.goto(BASE + path, { waitUntil: 'load', timeout: 60000 });
+
+      // Fail fast on engines without Web Audio instead of waiting out the timeout.
+      // Playwright's WebKit build ships no AudioContext/OfflineAudioContext at all,
+      // so the DSP suites can never finish there -- waiting 180 s each to discover
+      // that turns a 2-minute matrix into a 20-minute one.
+      const caps = await page.evaluate(
+        '({ac: typeof AudioContext !== "undefined", oac: typeof OfflineAudioContext !== "undefined"})');
+      const needsAudio = name !== 'integration';
+      if (needsAudio && !(caps.ac && caps.oac)) {
+        results[engineName][name] = { skipped: 'no Web Audio in this build', caps };
+        console.log(`  ${name.padEnd(14)} SKIP  (no Web Audio: AudioContext=${caps.ac}, OfflineAudioContext=${caps.oac})`);
+        await ctx.close();
+        continue;
+      }
+
+      // The suites are async; wait for the sentinel they set when finished.
+      await page.waitForFunction('window.__RESULTS__ !== undefined', null, { timeout: 120000 });
+      const r = await page.evaluate('window.__RESULTS__');
+      const failing = await page.evaluate(`
+        Array.from(document.getElementById('out').innerText.split('\\n'))
+          .filter(l => l.trim().startsWith('FAIL')).slice(0, 6)
+      `);
+      results[engineName][name] = { ...r, failing, errors };
+      if (typeof r.pass !== 'number' || typeof r.fail !== 'number') {
+        throw new Error(`suite "${name}" reported a non-numeric {pass,fail} — cannot be scored`);
+      }
+      const verdict = r.fail === 0 ? 'PASS' : `${r.fail} FAILED`;
+      console.log(`  ${name.padEnd(14)} ${String(r.pass).padStart(3)} pass  ${verdict}`);
+      for (const f of failing) console.log(`      ${f.trim()}`);
+    } catch (err) {
+      results[engineName][name] = { error: err.message.split('\n')[0].slice(0, 120), errors };
+      console.log(`  ${name.padEnd(14)} ERROR: ${err.message.split('\n')[0].slice(0, 90)}`);
+      for (const e of errors.slice(0, 3)) console.log(`      pageerror: ${e}`);
+    }
+    await ctx.close();
+  }
+  await browser.close();
+}
+
+console.log('\n===== SUMMARY =====');
+for (const [eng, suites] of Object.entries(results)) {
+  if (suites.error) { console.log(`${eng}: ${suites.error}`); continue; }
+  const tot = Object.values(suites).reduce((a, s) => a + (s.pass || 0), 0);
+  const bad = Object.values(suites).reduce((a, s) => a + (s.fail || 0), 0);
+  const errored = Object.entries(suites).filter(([, s]) => s.error).map(([n]) => n);
+  console.log(`${eng.padEnd(10)} ${tot} assertions passed, ${bad} failed`
+    + (errored.length ? `, could not run: ${errored.join(', ')}` : ''));
+}
+console.log('\n' + JSON.stringify(results, null, 1).slice(0, 200) + ' …');

@@ -1,0 +1,83 @@
+name: release
+
+# Builds the two artifacts users actually install — the Jellyfin plugin zip and the
+# userscript — and updates the plugin repository manifest that Jellyfin polls.
+#
+# The bundle is built FIRST and the plugin embeds it. The csproj fails the build if the
+# bundle is missing, so a release can never ship a plugin that installs cleanly and does
+# nothing.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm ci || npm install
+
+      # The end-to-end suite needs a live Jellyfin and cannot run here. What CAN run is
+      # everything that only needs a browser — the DSP measurements, the classifier, the
+      # loudness match. Publishing without them would be publishing untested numbers.
+      - run: npx playwright install --with-deps chromium firefox
+      - run: node tests/run-matrix.mjs
+        env: { AUDIOLAB_MATRIX_ENGINES: 'chromium,firefox' }
+
+      - run: node build/bundle.mjs
+      - run: cp dist/audiolab.js plugin/Jellyfin.Plugin.AudioLab/Resources/audiolab.js
+
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '9.0.x' }
+      - run: dotnet build plugin/Jellyfin.Plugin.AudioLab -c Release
+
+      - name: Package plugin
+        id: pack
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="audiolab_${VERSION}.zip"
+          STAGE=$(mktemp -d)
+          cp plugin/Jellyfin.Plugin.AudioLab/bin/Release/net9.0/Jellyfin.Plugin.AudioLab.dll "$STAGE/"
+          sed "s/__VERSION__/${VERSION}.0/; s/__TIMESTAMP__/$(date -u +%Y-%m-%dT%H:%M:%SZ)/" \
+            plugin/meta.template.json > "$STAGE/meta.json"
+          (cd "$STAGE" && zip -qr - .) > "$OUT"
+          # Jellyfin verifies this checksum before installing; a wrong one fails the
+          # install with a message that does not say "checksum".
+          echo "version=$VERSION"                     >> "$GITHUB_OUTPUT"
+          echo "checksum=$(md5sum "$OUT" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "file=$OUT"                            >> "$GITHUB_OUTPUT"
+
+      - name: Update repository manifest
+        run: |
+          node build/manifest.mjs \
+            --version "${{ steps.pack.outputs.version }}" \
+            --checksum "${{ steps.pack.outputs.checksum }}" \
+            --url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pack.outputs.file }}"
+          git config user.name  github-actions
+          git config user.email github-actions@github.com
+          git add manifest.json
+          git commit -m "manifest: ${{ github.ref_name }}" || echo "manifest unchanged"
+          git push origin HEAD:main
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.pack.outputs.file }}
+            dist/audiolab.user.js
+          body: |
+            Install as a Jellyfin plugin by adding this repository URL in
+            **Dashboard → Plugins → Repositories**:
+
+            `https://raw.githubusercontent.com/${{ github.repository }}/main/manifest.json`
+
+            Or install `audiolab.user.js` in Tampermonkey/Violentmonkey — no server
+            access needed, which is the only option on a server you do not administer.

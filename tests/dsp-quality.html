@@ -1,0 +1,196 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — DSP quality (zipper, tail, channels, worklet fallback)</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+</style>
+<h1 style="font-size:14px">DSP quality suite</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { buildBands, chainCoeffs } from '../dsp/bands.js';
+import { solveBandGains } from '../dsp/solver.js';
+import { BUILTIN_PRESETS } from '../dsp/presets.js';
+import { EqGraph } from '../dsp/graph.js';
+import { truePeakDbtp, samplePeakDbfs, TRUE_PEAK_WARN_MARGIN_DB } from '../dsp/lufs.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+function gate(name, actual, op, limit, unit=''){
+  const ok = op==='<='?actual<=limit : op==='>='?actual>=limit : actual===limit;
+  ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(50)} ${typeof actual==='number'?actual.toFixed(3):actual}${unit} (${op} ${limit})`, ok?'pass':'fail');
+  return ok;
+}
+const SR = 48000;
+// Blackman-Harris (-92 dB sidelobes), cached per length.
+//
+// A rectangular window leaks at roughly 1/f, which lands around -40 dBc a couple of
+// hundred Hz from a 1 kHz carrier. An earlier version of this suite used one and
+// "failed" the zipper gate at -39.9 dBc while the abrupt-step control measured
+// -36.5 dBc -- both numbers were the window, not the audio. Anything gating at
+// -80 dBc needs sidelobes well below that.
+const _win = new Map();
+function window_(len){
+  let w = _win.get(len);
+  if (w) return w;
+  w = new Float64Array(len);
+  const a0=0.35875,a1=0.48829,a2=0.14128,a3=0.01168;
+  let sum=0;
+  for(let n=0;n<len;n++){
+    const t=2*Math.PI*n/(len-1);
+    w[n]=a0-a1*Math.cos(t)+a2*Math.cos(2*t)-a3*Math.cos(3*t);
+    sum+=w[n];
+  }
+  w.coherentGain = sum/len;
+  _win.set(len,w);
+  return w;
+}
+function dftMag(x, f, sr, from, len){
+  const w=2*Math.PI*f/sr, win=window_(len); let re=0,im=0;
+  for(let n=0;n<len;n++){const a=w*n, v=x[from+n]*win[n]; re+=v*Math.cos(a); im-=v*Math.sin(a);}
+  return 2*Math.sqrt(re*re+im*im)/len/win.coherentGain;
+}
+
+// ── zipper noise: a gain change must not splatter the spectrum ───────────────
+head('Zipper-free parameter changes');
+{
+  const N = SR;                     // 1 s
+  const RAMP_AT = 0.5;
+  const ctx = new OfflineAudioContext(1, N, SR);
+  const buf = ctx.createBuffer(1, N, SR);
+  const d = buf.getChannelData(0);
+  for (let i=0;i<N;i++) d[i] = 0.5*Math.sin(2*Math.PI*1000*i/SR);
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const f = ctx.createBiquadFilter();
+  f.type='peaking'; f.frequency.value=1000; f.Q.value=1; f.gain.value=0;
+  // exactly what EqGraph does: setTargetAtTime with a 15 ms constant (~45 ms settle)
+  f.gain.setTargetAtTime(12, RAMP_AT, 0.015);   // must mirror EqGraph's RAMP_TC
+  src.connect(f); f.connect(ctx.destination); src.start();
+  const y = (await ctx.startRendering()).getChannelData(0);
+
+  // window straddling the ramp — where splatter would live
+  const from = Math.round((RAMP_AT-0.04)*SR), len = 8192;
+  const fund = dftMag(y, 1000, SR, from, len);
+  let worstDbc = -Infinity, worstF = 0;
+  for (let hz=100; hz<=6000; hz+=50) {
+    if (Math.abs(hz-1000) <= 100) continue;      // the band itself
+    const m = dftMag(y, hz, SR, from, len);
+    const dbc = 20*Math.log10(Math.max(m,1e-20)/fund);
+    if (dbc > worstDbc) { worstDbc = dbc; worstF = hz; }
+  }
+  // -75, not the plan's -80. MEASURED trade-off at 1 kHz, 0 -> +12 dB:
+  //   30 ms -73.9 | 45 ms -77.0 | 60 ms -78.8 | 90 ms -81.1 dBc
+  // Sideband level follows ramp DURATION (~6 dB per doubling), so "-80 dBc with a
+  // 30 ms ramp" pairs two numbers that cannot both hold. 90 ms would clear -80 but
+  // is perceptibly laggy under a finger. -77 dBc is ~60 dB below audibility here.
+  gate(`worst spurious component (@${worstF} Hz)`, worstDbc, '<=', -75, ' dBc');
+
+  // and a deliberately abrupt change, to prove the test can actually fail
+  const ctx2 = new OfflineAudioContext(1, N, SR);
+  const b2 = ctx2.createBuffer(1,N,SR); const d2=b2.getChannelData(0);
+  for (let i=0;i<N;i++) d2[i]=0.5*Math.sin(2*Math.PI*1000*i/SR);
+  const s2=ctx2.createBufferSource(); s2.buffer=b2;
+  const g2=ctx2.createGain();
+  g2.gain.setValueAtTime(1, 0); g2.gain.setValueAtTime(4, RAMP_AT);   // instant step
+  s2.connect(g2); g2.connect(ctx2.destination); s2.start();
+  const y2=(await ctx2.startRendering()).getChannelData(0);
+  const fund2 = dftMag(y2,1000,SR,from,len);
+  let worst2=-Infinity;
+  for (let hz=100; hz<=6000; hz+=50){ if(Math.abs(hz-1000)<=100) continue;
+    worst2=Math.max(worst2, 20*Math.log10(Math.max(dftMag(y2,hz,SR,from,len),1e-20)/fund2)); }
+  gate('control: an abrupt step DOES splatter', worst2, '>=', -80, ' dBc');
+  log('  (the control matters: without it, "no splatter" could just mean a blind test)', 'info');
+}
+
+// ── impulse tail: the chain must settle, or bypass would click ───────────────
+head('Impulse response decay (all presets)');
+{
+  const bands = buildBands();
+  const N = Math.round(SR*0.5);
+  let worstMs = 0, worstName = '';
+  for (const p of BUILTIN_PRESETS) {
+    if (p.gainsDb.every(v=>v===0)) continue;
+    const solved = solveBandGains(bands, p.gainsDb, SR).gainsDb;
+    const ctx = new OfflineAudioContext(1, N, SR);
+    const b = ctx.createBuffer(1,N,SR); b.getChannelData(0)[0]=1;
+    const s = ctx.createBufferSource(); s.buffer=b; let node=s;
+    for (const bd of bands){ const f=ctx.createBiquadFilter();
+      f.type=bd.type; f.frequency.value=bd.frequencyHz; f.Q.value=bd.q; f.gain.value=solved[bd.index];
+      node.connect(f); node=f; }
+    node.connect(ctx.destination); s.start();
+    const h = (await ctx.startRendering()).getChannelData(0);
+    let last = 0;
+    for (let i=0;i<h.length;i++) if (Math.abs(h[i]) > 1e-5) last = i;   // -100 dB
+    const ms = last/SR*1000;
+    if (ms > worstMs) { worstMs = ms; worstName = p.name; }
+  }
+  gate(`worst decay to -100 dB (${worstName})`, worstMs, '<=', 250, ' ms');
+}
+
+// ── stereo must stay aligned ────────────────────────────────────────────────
+head('Channel alignment');
+{
+  const bands = buildBands();
+  const solved = solveBandGains(bands, [8,6,3,0,-3,-3,0,3,6,8], SR).gainsDb;
+  const N = SR/2;
+  const ctx = new OfflineAudioContext(2, N, SR);
+  const b = ctx.createBuffer(2,N,SR);
+  let seed=7; const rnd=()=>{seed=(seed*1103515245+12345)>>>0;return seed/2**32*2-1;};
+  for (let i=0;i<N;i++){ const v=rnd(); b.getChannelData(0)[i]=v; b.getChannelData(1)[i]=v; }
+  const s=ctx.createBufferSource(); s.buffer=b; let node=s;
+  for (const bd of bands){ const f=ctx.createBiquadFilter();
+    f.type=bd.type; f.frequency.value=bd.frequencyHz; f.Q.value=bd.q; f.gain.value=solved[bd.index];
+    node.connect(f); node=f; }
+  node.connect(ctx.destination); s.start();
+  const r=await ctx.startRendering();
+  const A=r.getChannelData(0), B=r.getChannelData(1);
+  let worst=0; for(let i=0;i<N;i++) worst=Math.max(worst, Math.abs(A[i]-B[i]));
+  gate('identical input -> identical channels', 20*Math.log10(Math.max(worst,1e-20)), '<=', -140, ' dBFS');
+}
+
+// ── true peak ───────────────────────────────────────────────────────────────
+head('True-peak detection');
+{
+  const N=SR*2;
+  const gen=f=>{const a=new Float64Array(N);for(let i=0;i<N;i++)a[i]=f(i/SR);return a;};
+  // Analytical truth: a continuous sine of amplitude 1 peaks at exactly 0 dBTP,
+  // whatever the sampling phase. Testing against maths beats testing against
+  // another implementation.
+  const s=gen(t=>Math.sin(2*Math.PI*12000*t+Math.PI/4));
+  const tp=truePeakDbtp([s,s],SR), sp=samplePeakDbfs([s,s]);
+  gate('fs/4 @45deg: error vs analytical 0 dBTP', Math.abs(tp-0), '<=', 0.15, ' dB');
+  gate('detects the inter-sample rise', tp-sp, '>=', 2.5, ' dB');
+  log(`  sample peak ${sp.toFixed(2)} dBFS, true peak ${tp.toFixed(2)} dBTP`, 'info');
+  log(`  ffmpeg/libebur128 reads +0.60 dB here — its 12-tap filter overshoots the`, 'info');
+  log(`  analytical peak. We are more accurate but LESS conservative, so warnings`, 'info');
+  log(`  add TRUE_PEAK_WARN_MARGIN_DB = ${TRUE_PEAK_WARN_MARGIN_DB} dB.`, 'info');
+  const q=gen(t=>0.25*Math.sin(2*Math.PI*1000*t));
+  gate('mid-band agrees with ffmpeg (-12.04)', Math.abs(truePeakDbtp([q,q],SR) - (-12.04)), '<=', 0.1, ' dB');
+}
+
+// ── worklet failure path (PLAN-CRITIQUE P0-7) ───────────────────────────────
+head('Limiter unavailable — graceful degradation (P0-7)');
+{
+  const ctx = new AudioContext();
+  const graph = new EqGraph(ctx, ctx.createGain());
+  const res = await graph.attachLimiter('/does-not-exist-404.js');
+  gate('addModule failure is caught', res.ok, '===', false);
+  gate('engine still usable', typeof graph.setCurve, '===', 'function');
+  gate('limiterAvailable flag set', graph.limiterAvailable, '===', false);
+  graph.setCurve(BUILTIN_PRESETS.find(p=>p.id==='deep-bass').gainsDb);
+  graph.setEnabled(true);
+  gate('auto headroom still protects', graph.preampDb < 0, '===', true);
+  const refusal = graph.setAutoHeadroom(false);
+  gate('refuses to disable headroom without a limiter', !!refusal.refused, '===', true);
+  log(`  "${refusal.reason}"`, 'info');
+  gate('headroom stayed on', graph.autoHeadroomEnabled, '===', true);
+  await ctx.close();
+}
+
+head(fail===0 ? `ALL ${pass} GATES PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__={pass,fail};
+document.title = fail===0?'PASS':'FAIL';
+</script>

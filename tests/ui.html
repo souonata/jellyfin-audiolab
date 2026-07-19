@@ -1,0 +1,237 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AudioLab — UI (Phase 6)</title>
+<style>
+ body{font:13px/1.5 system-ui,sans-serif;margin:0;background:#101010;color:#e8e8e8}
+ .wrap{display:flex;gap:1.5rem;flex-wrap:wrap;padding:1.2rem}
+ .card{background:#181818;border:1px solid #2a2a2a;border-radius:.5rem}
+ .card h2{font-size:12px;margin:0;padding:.6em .9em;border-bottom:1px solid #2a2a2a;opacity:.7;font-weight:600}
+ #live{flex:1 1 30em;min-width:20em}
+ #narrow{flex:0 0 360px}
+ #narrow .inner{width:360px;overflow-x:auto}
+ pre{font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;padding:0 1.2rem 1.2rem}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+ .controls{padding:.8em 1.2em}
+ .controls button{font:inherit;padding:.4em .8em;margin-right:.5em;background:#2a2a2a;color:inherit;border:1px solid #3a3a3a;border-radius:.25em}
+ /* stand-in for Jellyfin's accent probe so detectAccent() finds something */
+ .emby-button.raised.button-submit{background-color:#00a4dc}
+</style>
+<div class="wrap">
+  <div class="card" id="live"><h2>Live panel — real AudioContext, real DSP</h2>
+    <div class="controls">
+      <button id="play">▶ Play pink noise</button>
+      <button id="stop">■ Stop</button>
+      <span id="audiostate" style="opacity:.6"></span>
+    </div>
+    <div id="mount"></div>
+  </div>
+  <div class="card" id="narrow"><h2>360 px (phone) — overflow check</h2><div class="inner" id="mountNarrow"></div></div>
+</div>
+<pre id="out">running…</pre>
+
+<script type="module">
+import { EqGraph } from '../dsp/graph.js';
+import { EqPanel } from '../web-extension/ui/panel.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<b>${s}</b>`);
+function eq(name, actual, expected){
+  const ok = actual === expected; ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(50)} ${String(actual)}${ok?'':`  (expected ${expected})`}`, ok?'pass':'fail');
+}
+function ok_(name, cond, detail=''){ cond?pass++:fail++;
+  log(`  ${cond?'PASS':'FAIL'}  ${name.padEnd(50)} ${detail}`, cond?'pass':'fail'); }
+
+// ── a real graph over a real context ────────────────────────────────────────
+const ctx = new AudioContext();
+let seed=1; const rnd=()=>{seed=(seed*1103515245+12345)>>>0;return seed/2**32*2-1;};
+const noiseBuf = ctx.createBuffer(2, ctx.sampleRate*4, ctx.sampleRate);
+for (let c=0;c<2;c++){ const d=noiseBuf.getChannelData(c); let b0=0,b1=0,b2=0;
+  for(let i=0;i<d.length;i++){ const w=rnd();  // cheap pink-ish filter
+    b0=0.99765*b0+w*0.0990460; b1=0.96300*b1+w*0.2965164; b2=0.57000*b2+w*1.0526913;
+    d[i]=(b0+b1+b2+w*0.1848)*0.12; } }
+const src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+const graph = new EqGraph(ctx, src);
+
+const panel = new EqPanel({ graph, getStatus: () => ({ state:'LOCAL_HTML_AUDIO', text:'Manual EQ', canProcess:true }) });
+panel.mount(document.getElementById('mount'));
+
+// Same context on purpose: AudioNodes cannot be connected across contexts, and
+// Chromium caps a page at 6 contexts anyway. The source is a disconnected gain
+// node, so this second panel is silent.
+const graph2 = new EqGraph(ctx, ctx.createGain());
+const narrow = new EqPanel({ graph: graph2, getStatus: () => ({ state:'LOCAL_IDLE', text:'Equalizer ready', canProcess:false }) });
+narrow.mount(document.getElementById('mountNarrow'));
+
+let started=false;
+document.getElementById('play').onclick = async () => {
+  await ctx.resume(); if(!started){ src.start(); started=true; }
+  document.getElementById('audiostate').textContent = `context: ${ctx.state} — adjust sliders to hear it`;
+};
+document.getElementById('stop').onclick = async () => {
+  await ctx.suspend(); document.getElementById('audiostate').textContent = `context: ${ctx.state}`;
+};
+
+// ── structure & accessibility ───────────────────────────────────────────────
+head('Structure');
+{
+  const sliders = panel.el.querySelectorAll('input[type=range]');
+  eq('band sliders', sliders.length, 10);
+  ok_('all sliders have an accessible name',
+      [...sliders].every(s => (s.getAttribute('aria-label')||'').length > 3));
+  ok_('all sliders expose a value text',
+      [...sliders].every(s => /decibels$/.test(s.getAttribute('aria-valuetext')||'')));
+  ok_('range is -12..+12', [...sliders].every(s => s.min==='-12' && s.max==='12'));
+  const outs = panel.el.querySelectorAll('output');
+  eq('numeric readouts', outs.length, 10);
+  ok_('toggle exposes pressed state', panel.toggle.hasAttribute('aria-pressed'));
+  ok_('status is a live region', panel.status.getAttribute('aria-live')==='polite');
+  ok_('curve has an accessible label', !!panel.canvas.getAttribute('aria-label'));
+  ok_('sliders carry Jellyfin focusable class', [...sliders].every(s=>s.classList.contains('focusable')));
+}
+
+// ── the P1-10 requirement: vertical stacking ────────────────────────────────
+head('Vertical stacking (PLAN-CRITIQUE P1-10 — TV navigation)');
+{
+  const sliders = [...panel.el.querySelectorAll('input[type=range]')];
+  const tops = sliders.map(s => Math.round(s.getBoundingClientRect().top));
+  const strictlyIncreasing = tops.every((t,i) => i===0 || t > tops[i-1]);
+  ok_('each band is on its own row', strictlyIncreasing, `tops: ${tops[0]}..${tops[9]}`);
+  const distinct = new Set(tops).size;
+  eq('distinct vertical positions', distinct, 10);
+  const widths = sliders.map(s => s.getBoundingClientRect().width);
+  ok_('sliders are horizontal (wider than tall)',
+      widths.every((w,i) => w > sliders[i].getBoundingClientRect().height));
+  // Touch target: a bare range input is ~17 px tall, which is not usable on a phone.
+  const rowH = [...panel.el.querySelectorAll('.audiolab-row')].map(r => r.getBoundingClientRect().height);
+  ok_('rows are touch-sized (>= 36 px)', Math.min(...rowH) >= 36, `min ${Math.round(Math.min(...rowH))} px`);
+  log('  => Up/Down navigates between bands, Left/Right adjusts the focused one', 'info');
+}
+
+// ── mobile: no horizontal overflow ──────────────────────────────────────────
+head('Mobile layout (360 px)');
+{
+  const inner = document.getElementById('mountNarrow');
+  const el = narrow.el;
+  ok_('panel fits 360 px without horizontal scroll',
+      el.scrollWidth <= inner.clientWidth + 1, `${el.scrollWidth} <= ${inner.clientWidth}`);
+  const nameCol = getComputedStyle(el.querySelector('.audiolab-name')).display;
+  eq('descriptive column hidden on narrow', nameCol, 'none');
+  const s0 = el.querySelector('input[type=range]');
+  ok_('slider still usable width', s0.getBoundingClientRect().width >= 80,
+      `${Math.round(s0.getBoundingClientRect().width)} px`);
+}
+
+// ── behaviour ───────────────────────────────────────────────────────────────
+head('Behaviour');
+{
+  panel.applyPreset('rock');
+  eq('preset applied to graph', graph.requestedDb[1], 3);
+  ok_('preset turns EQ on', graph.enabled===true);
+  eq('preset select reflects choice', panel.presetSel.value, 'rock');
+
+  panel.setBand(0, 9);
+  eq('manual edit changes the band', graph.requestedDb[0], 9);
+  eq('manual edit clears preset label', panel.presetId, null);
+
+  panel.undo();
+  eq('undo restores previous curve', graph.requestedDb[0], 2);
+
+  panel.reset();
+  ok_('reset flattens', graph.requestedDb.every(v=>v===0));
+
+  panel.setEnabled(false);
+  ok_('disabled greys sliders', [...panel.el.querySelectorAll('input')].every(s=>s.disabled));
+  panel.setEnabled(true);
+
+  // headroom must be surfaced, not silent
+  panel.applyPreset('deep-bass');
+  ok_('auto headroom is displayed', /-\d/.test(panel.preampOut.textContent), panel.preampOut.textContent);
+
+  // honesty: an unreachable curve must be admitted
+  panel.setEnabled(true);
+  graph.setCurve([12,-12,12,-12,12,-12,12,-12,12,-12]);
+  panel.refresh();
+  ok_('unreachable curve raises a visible warning', panel.warn.hidden === false,
+      panel.warn.textContent.slice(0,60)+'…');
+  graph.setCurve(new Array(10).fill(0)); panel.refresh();
+  ok_('warning clears when curve is reachable', panel.warn.hidden === true);
+}
+
+// ── theming: nothing hardcoded ──────────────────────────────────────────────
+head('Theming');
+{
+  const accent = panel.el.style.getPropertyValue('--al-accent');
+  ok_('accent detected from a Jellyfin button, not hardcoded', !!accent, accent || '(none)');
+  const css = document.getElementById('audiolab-styles').textContent;
+  ok_('stylesheet contains no hardcoded hex colours', !/#[0-9a-f]{3,6}\b/i.test(css));
+  ok_('stylesheet honours reduced motion', /prefers-reduced-motion/.test(css));
+}
+
+// ── player button ───────────────────────────────────────────────────────────
+head('Player button — mounting and idempotency');
+{
+  const { EqButton, autoMount } = await import('../web-extension/ui/button.js');
+
+  // stand in for jellyfin-web's now-playing bar, including the delegated navigate
+  // handler that the real one carries
+  const bar = document.createElement('div');
+  bar.className = 'appfooter';
+  bar.innerHTML = '<div class="nowPlayingBar"><div class="nowPlayingBarRight"></div></div>';
+  let barClicks = 0;
+  bar.querySelector('.nowPlayingBar').addEventListener('click', () => barClicks++);
+  bar.style.cssText = 'position:fixed;left:-9999px';
+  document.body.appendChild(bar);
+
+  let canProcess = true;
+  const status = () => ({ state: canProcess?'LOCAL_HTML_AUDIO':'REMOTE',
+                          text: canProcess?'Manual EQ':'Equalizer unavailable — audio is playing on another device',
+                          canProcess });
+  const eqBtn = new EqButton({ graph, getStatus: status });
+
+  eq('mount() reports success', eqBtn.mount().mounted, true);
+  eq('exactly one button', document.querySelectorAll('#audiolab-eq-btn').length, 1);
+
+  // criterion: 30 route navigations must not stack buttons
+  for (let i=0;i<30;i++) eqBtn.mount();
+  eq('after 30 mount() calls', document.querySelectorAll('#audiolab-eq-btn').length, 1);
+
+  const btn = document.getElementById('audiolab-eq-btn');
+  ok_('button has accessible name', !!btn.getAttribute('aria-label'));
+  ok_('button reuses Jellyfin button classes', btn.className.includes('paper-icon-button-light'));
+  eq('aria-expanded starts false', btn.getAttribute('aria-expanded'), 'false');
+
+  // the bar's delegated navigate handler must NOT fire
+  btn.click();
+  eq('panel opened', !!document.getElementById('audiolab-eq-panel'), true);
+  eq('bar navigate handler suppressed', barClicks, 0);
+  eq('aria-expanded now true', btn.getAttribute('aria-expanded'), 'true');
+  ok_('panel rendered into body, not into the bar',
+      document.getElementById('audiolab-eq-panel').parentElement === document.body);
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape' }));
+  eq('Escape closes the panel', !!document.getElementById('audiolab-eq-panel'), false);
+  eq('aria-expanded back to false', btn.getAttribute('aria-expanded'), 'false');
+
+  // honesty: unreachable audio must disable the control
+  canProcess = false; eqBtn.refreshState();
+  eq('button disabled when audio is remote', btn.disabled, true);
+  ok_('tooltip explains why', /another device/.test(btn.title), btn.title);
+  canProcess = true; eqBtn.refreshState();
+  eq('button re-enabled when local again', btn.disabled, false);
+
+  // autoMount must survive the bar being destroyed and rebuilt (route change)
+  const stop = autoMount(eqBtn);
+  bar.querySelector('.nowPlayingBarRight').innerHTML = '';
+  document.getElementById('audiolab-eq-btn')?.remove();
+  eqBtn.mount();
+  eq('remounts after the bar is rebuilt', document.querySelectorAll('#audiolab-eq-btn').length, 1);
+  stop(); eqBtn.destroy(); bar.remove();
+}
+
+head(fail===0 ? `ALL ${pass} ASSERTIONS PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__={pass,fail};
+document.title = fail===0?'PASS':'FAIL';
+</script>

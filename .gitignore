@@ -1,0 +1,7 @@
+node_modules/
+dist/
+plugin/**/bin/
+plugin/**/obj/
+plugin/Jellyfin.Plugin.AudioLab/Resources/audiolab.js
+*.tmp.js
+tests/_probe.mjs

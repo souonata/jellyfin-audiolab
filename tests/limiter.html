@@ -1,0 +1,187 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — limiter (Phase 5)</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+</style>
+<h1 style="font-size:14px">Phase 5 — lookahead limiter</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { buildBands, chainCoeffs } from '../dsp/bands.js';
+import { solveBandGains } from '../dsp/solver.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+function gate(name, actual, op, limit, unit=''){
+  const ok = op==='<='? actual<=limit : op==='>='? actual>=limit : actual===limit;
+  ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(50)} ${typeof actual==='number'?actual.toPrecision(6):actual} ${unit} (${op} ${limit})`, ok?'pass':'fail');
+  return ok;
+}
+
+const SR = 48000;
+const CEIL_DB = -1.0;
+const CEILING = Math.pow(10, CEIL_DB/20);           // 0.891250938...
+const LOOKAHEAD = 128;
+
+/** Render a signal through the limiter worklet. */
+async function limit(makeSignal, seconds, { bypass=0, channels=1 } = {}) {
+  const N = Math.round(SR*seconds);
+  const ctx = new OfflineAudioContext(channels, N, SR);
+  await ctx.audioWorklet.addModule('../dsp/limiter-worklet.js');
+  const buf = ctx.createBuffer(channels, N, SR);
+  for (let c=0;c<channels;c++) makeSignal(buf.getChannelData(c), c);
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const node = new AudioWorkletNode(ctx, 'audiolab-limiter', {
+    processorOptions:{ lookahead: LOOKAHEAD },
+    outputChannelCount:[channels], numberOfInputs:1, numberOfOutputs:1,
+  });
+  node.parameters.get('ceiling').value = CEILING;
+  node.parameters.get('bypass').value = bypass;
+  let report = null;
+  node.port.onmessage = e => { report = e.data; };
+  src.connect(node); node.connect(ctx.destination); src.start();
+  const rendered = await ctx.startRendering();
+  return { out: rendered.getChannelData(0), all: rendered, report, input: buf.getChannelData(0) };
+}
+
+const maxAbs = a => { let m=0; for (let i=0;i<a.length;i++){const v=Math.abs(a[i]); if(v>m)m=v;} return m; };
+const countOver = (a, lim) => { let n=0; for (let i=0;i<a.length;i++) if (Math.abs(a[i]) > lim) n++; return n; };
+function dftMag(x, f, sr, from=0, len=x.length){
+  const w=2*Math.PI*f/sr; let re=0,im=0;
+  for(let n=0;n<len;n++){const a=w*n; re+=x[from+n]*Math.cos(a); im-=x[from+n]*Math.sin(a);}
+  return 2*Math.sqrt(re*re+im*im)/len;
+}
+
+log(`ceiling ${CEIL_DB} dBFS = ${CEILING.toFixed(9)} | lookahead ${LOOKAHEAD} | sr ${SR}`, 'info');
+
+// ── latency: impulse arrival index must equal the algorithmic delay ──────────
+head('Latency (criterion 4)');
+{
+  const r = await limit(ch => { ch[1000] = 0.5; }, 0.2);
+  let idx = -1, best = 0;
+  for (let i=0;i<r.out.length;i++) if (Math.abs(r.out[i])>best){best=Math.abs(r.out[i]);idx=i;}
+  const latency = idx - 1000;
+  gate('measured added latency', latency, '===', LOOKAHEAD-1, 'samples');
+  log(`    reported by worklet: ${r.report ? r.report.latencySamples : 'n/a'} samples`, 'info');
+}
+
+// ── peak safety on hostile signals ──────────────────────────────────────────
+head('Peak safety (criterion 1) — hostile signals');
+{
+  // full-scale square: worst case for any limiter (instantaneous full-range steps)
+  const sq = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = (Math.floor(i/64)%2)?1:-1; }, 1.0);
+  gate('square: samples over ceiling', countOver(sq.out, CEILING+1e-7), '===', 0);
+  gate('square: peak', maxAbs(sq.out), '<=', CEILING+1e-6);
+  gate('square: hard-clamp events', sq.report ? sq.report.clampEvents : -1, '===', 0);
+
+  // full-scale log sweep 20 Hz -> 20 kHz
+  const sw = await limit(ch => {
+    const N=ch.length, f0=20, f1=20000, K=Math.log(f1/f0);
+    for (let i=0;i<N;i++){ const t=i/SR, T=N/SR;
+      ch[i] = Math.sin(2*Math.PI*f0*T/K*(Math.exp(t*K/T)-1)); }
+  }, 2.0);
+  gate('sweep: samples over ceiling', countOver(sw.out, CEILING+1e-7), '===', 0);
+  gate('sweep: hard-clamp events', sw.report ? sw.report.clampEvents : -1, '===', 0);
+
+  // 6 dB over ceiling, sustained
+  const hot = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = 2*Math.sin(2*Math.PI*100*i/SR); }, 1.0);
+  gate('+6 dB sine: samples over ceiling', countOver(hot.out, CEILING+1e-7), '===', 0);
+
+  // white noise at full scale
+  let seed = 12345; const rnd = () => { seed = (seed*1103515245+12345)>>>0; return seed/2**32*2-1; };
+  const nz = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = rnd(); }, 1.0);
+  gate('noise: samples over ceiling', countOver(nz.out, CEILING+1e-7), '===', 0);
+}
+
+// ── EQ-boosted material: the real reason the limiter exists ─────────────────
+head('Peak safety — full-scale signal through boosted EQ presets');
+{
+  const bands = buildBands();
+  const presets = { 'all +12':Array(10).fill(12), 'deep bass':[9,6.5,3,0.5,0,0,0,0,0,0.5], 'loudness':[6,4.5,2,0,-1,-1,0,1.5,3,4] };
+  for (const [name, want] of Object.entries(presets)) {
+    const solved = solveBandGains(bands, want, SR).gainsDb;
+    const N = SR;
+    const ctx = new OfflineAudioContext(1, N, SR);
+    await ctx.audioWorklet.addModule('../dsp/limiter-worklet.js');
+    const buf = ctx.createBuffer(1, N, SR);
+    const d = buf.getChannelData(0);
+    let seed=99; const rnd=()=>{seed=(seed*1103515245+12345)>>>0;return seed/2**32*2-1;};
+    for (let i=0;i<N;i++) d[i] = rnd();                    // full-scale noise
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    let node = src;
+    for (const b of bands){ const f=ctx.createBiquadFilter(); f.type=b.type; f.frequency.value=b.frequencyHz; f.Q.value=b.q; f.gain.value=solved[b.index]; node.connect(f); node=f; }
+    const lim = new AudioWorkletNode(ctx,'audiolab-limiter',{processorOptions:{lookahead:LOOKAHEAD}});
+    lim.parameters.get('ceiling').value = CEILING;
+    let rep=null; lim.port.onmessage = e => { rep = e.data; };
+    node.connect(lim); lim.connect(ctx.destination); src.start();
+    const o = (await ctx.startRendering()).getChannelData(0);
+    gate(`${name}: samples over ceiling`, countOver(o, CEILING+1e-7), '===', 0);
+  }
+}
+
+// ── transparency below threshold ────────────────────────────────────────────
+head('Transparency (criterion 2) — quiet input must pass untouched');
+{
+  const r = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = 0.1*Math.sin(2*Math.PI*1000*i/SR); }, 0.5);
+  const D = LOOKAHEAD-1;
+  let worst = 0;
+  for (let i=D+64;i<r.out.length-64;i++) worst = Math.max(worst, Math.abs(r.out[i]-r.input[i-D]));
+  const worstDb = 20*Math.log10(Math.max(worst,1e-20));
+  gate('-20 dBFS sine: max |out - in|', worstDb, '<=', -120, 'dBFS');
+  gate('-20 dBFS sine: gain reduction', r.report ? r.report.gainReductionDb : 99, '<=', 1e-9, 'dB');
+}
+
+// ── distortion when limiting hard ───────────────────────────────────────────
+head('Distortion (criterion 3) — 100 Hz sine 6 dB over ceiling');
+{
+  const r = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = 2*Math.sin(2*Math.PI*100*i/SR); }, 1.0);
+  const from = 4800, len = 38400;
+  const f0 = dftMag(r.out, 100, SR, from, len);
+  let harm = 0;
+  for (let h=2;h<=10;h++){ const m = dftMag(r.out, 100*h, SR, from, len); harm += m*m; }
+  const thd = Math.sqrt(harm)/f0*100;
+  gate('THD', thd, '<=', 1.0, '%');
+  log(`    fundamental ${f0.toFixed(4)} (ceiling ${CEILING.toFixed(4)})`, 'info');
+}
+
+// ── bypass must be exact ────────────────────────────────────────────────────
+head('Bypass');
+{
+  const r = await limit(ch => { for (let i=0;i<ch.length;i++) ch[i] = 0.95*Math.sin(2*Math.PI*440*i/SR); }, 0.3, { bypass:1 });
+  const D = LOOKAHEAD-1;
+  let worst = 0;
+  for (let i=D+16;i<r.out.length-16;i++) worst = Math.max(worst, Math.abs(r.out[i]-r.input[i-D]));
+  gate('bypassed output equals delayed input', 20*Math.log10(Math.max(worst,1e-20)), '<=', -120, 'dBFS');
+}
+
+// ── stereo linking ──────────────────────────────────────────────────────────
+head('Stereo linking — gain must be common to both channels');
+{
+  const N = SR/2;
+  const ctx = new OfflineAudioContext(2, N, SR);
+  await ctx.audioWorklet.addModule('../dsp/limiter-worklet.js');
+  const buf = ctx.createBuffer(2, N, SR);
+  const l = buf.getChannelData(0), rr = buf.getChannelData(1);
+  for (let i=0;i<N;i++){ l[i] = Math.sin(2*Math.PI*220*i/SR); rr[i] = 0.5*Math.sin(2*Math.PI*220*i/SR); }
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const node = new AudioWorkletNode(ctx,'audiolab-limiter',{processorOptions:{lookahead:LOOKAHEAD}, outputChannelCount:[2]});
+  node.parameters.get('ceiling').value = CEILING;
+  src.connect(node); node.connect(ctx.destination); src.start();
+  const rend = await ctx.startRendering();
+  const A = rend.getChannelData(0), B = rend.getChannelData(1);
+  let worstRatioErr = 0;
+  for (let i=LOOKAHEAD+100;i<N-100;i++){
+    if (Math.abs(A[i]) < 1e-3) continue;
+    worstRatioErr = Math.max(worstRatioErr, Math.abs(B[i]/A[i] - 0.5));
+  }
+  gate('L/R ratio preserved (0.5)', worstRatioErr, '<=', 1e-4);
+}
+
+head(fail===0 ? `ALL ${pass} GATES PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__={pass,fail};
+document.title = fail===0?'PASS':'FAIL';
+</script>

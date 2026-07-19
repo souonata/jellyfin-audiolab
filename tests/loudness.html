@@ -1,0 +1,156 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — loudness (Phase 4)</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+</style>
+<h1 style="font-size:14px">Phase 4 — loudness normalization</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { integratedLoudness, designFilters, BS1770_48K_REFERENCE } from '../dsp/lufs.js';
+import { resolveGain, Mode, TARGETS, hasGain, AlbumGainCache, libraryCoverage,
+         SERVER_REFERENCE_LUFS } from '../dsp/loudness.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+function near(name, actual, expected, tol, unit=''){
+  const d = Math.abs(actual-expected); const ok = d <= tol; ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(42)} ${actual.toFixed(3)}${unit} vs ref ${expected}${unit}  Δ${d.toFixed(3)} (≤${tol})`, ok?'pass':'fail');
+  return ok;
+}
+function eq(name, actual, expected){
+  const ok = actual === expected; ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(52)} ${String(actual)}${ok?'':`  (expected ${expected})`}`, ok?'pass':'fail');
+}
+
+const SR = 48000, DUR = 20;
+const tone = (amp, freq, n=SR*DUR) => { const a = new Float64Array(n);
+  for (let i=0;i<n;i++) a[i] = amp*Math.sin(2*Math.PI*freq*i/SR); return a; };
+const silence = n => new Float64Array(n);
+
+// ── design self-check against the published table ───────────────────────────
+head('K-weighting design vs BS.1770-4 published 48 kHz coefficients');
+{
+  const d = designFilters(48000);
+  for (const [stage, ref] of Object.entries(BS1770_48K_REFERENCE)) {
+    let worst = 0;
+    for (const k of Object.keys(ref)) worst = Math.max(worst, Math.abs(d[stage][k] - ref[k]));
+    const ok = worst < 1e-12; ok?pass++:fail++;
+    log(`  ${ok?'PASS':'FAIL'}  ${stage} max coefficient error`.padEnd(56) + ` ${worst.toExponential(3)} (< 1e-12)`, ok?'pass':'fail');
+  }
+  log('  designed from the analogue prototype, so 44.1 kHz material is correct too', 'info');
+}
+
+// ── the meter, against ffmpeg (jellyfin-ffmpeg 7.1.4, ebur128) ──────────────
+head('BS.1770 meter vs ffmpeg ebur128 (criterion 1)');
+log('  reference produced on CT 203 with aevalsrc + ebur128, identical signals', 'info');
+{
+  const cases = [
+    ['1 kHz amp 0.5 stereo', [tone(0.5,1000), tone(0.5,1000)], -6.0],
+    ['1 kHz amp 1.0 stereo', [tone(1.0,1000), tone(1.0,1000)],  0.0],
+    ['1 kHz amp 0.1 stereo', [tone(0.1,1000), tone(0.1,1000)], -20.0],
+    ['100 Hz amp 0.5 stereo',[tone(0.5,100),  tone(0.5,100)],  -7.9],
+    ['5 kHz amp 0.5 stereo', [tone(0.5,5000), tone(0.5,5000)], -2.7],
+    ['1 kHz amp 0.5, L only',[tone(0.5,1000), silence(SR*DUR)],-9.0],
+  ];
+  let worst = 0;
+  for (const [name, chans, ref] of cases) {
+    const { integratedLufs } = integratedLoudness(chans, SR);
+    worst = Math.max(worst, Math.abs(integratedLufs - ref));
+    near(name, integratedLufs, ref, 0.2, ' LUFS');
+  }
+  log(`  worst deviation from ffmpeg: ${worst.toFixed(3)} LU`, 'info');
+}
+
+// ── zero is DATA, not "missing" (criterion 2) ───────────────────────────────
+head('NormalizationGain === 0 must be data, not missing (criterion 2)');
+{
+  eq('hasGain(0)', hasGain(0), true);
+  eq('hasGain(null)', hasGain(null), false);
+  eq('hasGain(undefined)', hasGain(undefined), false);
+  eq('hasGain(NaN)', hasGain(NaN), false);
+  const scanned = resolveGain({ item:{NormalizationGain:0}, mode:Mode.TRACK, target:'reference' });
+  eq('gain 0 reports scanned=true', scanned.scanned, true);
+  eq('gain 0 applies 0 dB', scanned.gainDb, 0);
+  const missing = resolveGain({ item:{NormalizationGain:null}, mode:Mode.TRACK });
+  eq('null reports scanned=false', missing.scanned, false);
+  eq('null applies 0 dB (original level)', missing.gainDb, 0);
+  log('  both apply 0 dB, but only one is a measurement — the estimator must not', 'info');
+  log('  fire on a track that was already measured at exactly -18 LUFS.', 'info');
+}
+
+// ── targets are offsets from the server reference ───────────────────────────
+head('Targets = NormalizationGain + (target − (−18))');
+{
+  const item = { NormalizationGain: -6.9 };   // a real value from this library
+  const expect = { broadcast:-11.9, reference:-6.9, balanced:-4.9, streaming:-2.9 };
+  for (const [key, want] of Object.entries(expect)) {
+    const r = resolveGain({ item, mode:Mode.TRACK, target:key });
+    near(`target ${key} (${TARGETS[key].lufs} LUFS)`, r.gainDb, want, 0.001, ' dB');
+  }
+  const night = resolveGain({ item, mode:Mode.TRACK, target:'night' });
+  eq('night target refuses (needs compressor)', night.gainDb, 0);
+  eq('night explains why', /compression/i.test(night.explanation), true);
+}
+
+// ── album mode: identical gain across the record (criterion 3) ──────────────
+head('Album mode — zero variance across a 12-track album (criterion 3)');
+{
+  const albumItem = { NormalizationGain: -8.2 };
+  const tracks = Array.from({length:12}, (_,i) => ({ NormalizationGain: -12 + i })); // wildly varying
+  const gains = tracks.map(t => resolveGain({ item:t, albumItem, mode:Mode.ALBUM, target:'reference' }).gainDb);
+  const variance = Math.max(...gains) - Math.min(...gains);
+  eq('applied gain variance across album', variance, 0);
+  near('album gain value', gains[0], -8.2, 0.001, ' dB');
+  const trackMode = tracks.map(t => resolveGain({ item:t, albumItem, mode:Mode.TRACK }).gainDb);
+  eq('track mode DOES vary (control)', Math.max(...trackMode) - Math.min(...trackMode) > 0, true);
+}
+
+// ── album cache: one request per album, not per track (criterion 4) ─────────
+head('Album cache — one HTTP GET per album (criterion 4)');
+{
+  let calls = 0;
+  const cache = new AlbumGainCache(async id => { calls++; return { Id:id, NormalizationGain:-8.2 }; });
+  for (let i=0;i<12;i++) await cache.get('album-A');
+  eq('12 tracks of one album => requests', cache.requestCount, 1);
+  eq('fetch invoked once', calls, 1);
+  await cache.get('album-B');
+  eq('a second album adds exactly one', cache.requestCount, 2);
+  // concurrent misses must collapse, not stampede
+  const c2 = new AlbumGainCache(async id => { calls++; return { Id:id }; });
+  await Promise.all(Array.from({length:8}, () => c2.get('same')));
+  eq('8 concurrent misses => 1 request', c2.requestCount, 1);
+  // a failing lookup must not break playback
+  const c3 = new AlbumGainCache(async () => { throw new Error('network'); });
+  let threw = false; let res = 'x';
+  try { res = await c3.get('boom'); } catch { threw = true; }
+  eq('failed album fetch does not throw', threw, false);
+  eq('failed album fetch resolves null', res, null);
+}
+
+// ── fallbacks and coverage ──────────────────────────────────────────────────
+head('Fallbacks and library diagnostics');
+{
+  const onlyAlbum = resolveGain({ item:{NormalizationGain:null}, albumItem:{NormalizationGain:-5}, mode:Mode.TRACK });
+  eq('track missing falls back to album', onlyAlbum.source, 'album');
+  const onlyTrack = resolveGain({ item:{NormalizationGain:-5}, albumItem:{NormalizationGain:null}, mode:Mode.ALBUM });
+  eq('album missing falls back to track', onlyTrack.source, 'track');
+  const off = resolveGain({ item:{NormalizationGain:-9}, mode:Mode.OFF });
+  eq('mode off applies nothing', off.gainDb, 0);
+
+  // the real split measured on this server: 851 of 852 have usable data
+  const lib = [...Array(851).fill({NormalizationGain:-6}), {NormalizationGain:null}];
+  const cov = libraryCoverage(lib);
+  eq('coverage total', cov.total, 852);
+  eq('coverage scanned', cov.scanned, 851);
+  eq('coverage missing', cov.missing, 1);
+  log(`  ${cov.percent}% of this library carries loudness data`, 'info');
+}
+
+head(fail===0 ? `ALL ${pass} ASSERTIONS PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__={pass,fail};
+document.title = fail===0?'PASS':'FAIL';
+</script>

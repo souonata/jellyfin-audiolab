@@ -1,0 +1,166 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — solver study (PLAN-CRITIQUE P0-1 / P0-2 / P0-3)</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}.warn{color:#ffb74d}
+</style>
+<h1 style="font-size:14px">Solver study — real shipped topology</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { buildBands, chainCoeffs, autoHeadroom, CENTER_FREQUENCIES } from '../dsp/bands.js';
+import { chainResponseDb, logFreqs } from '../dsp/coeffs.js';
+import { solveBandGains, responseAtCenters } from '../dsp/solver.js';
+
+const out=document.getElementById('out'); const L=[];
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+const STUDY={};
+
+// The 12 presets Phase 2 criterion 1 gates on.
+const PRESETS={
+  'flat':            [0,0,0,0,0,0,0,0,0,0],
+  'all +12':         [12,12,12,12,12,12,12,12,12,12],
+  'all -12':         [-12,-12,-12,-12,-12,-12,-12,-12,-12,-12],
+  'V-shape':         [8,6,3,0,-3,-3,0,3,6,8],
+  'inverted-V':      [-8,-6,-3,0,3,3,0,-3,-6,-8],
+  'alternating ±12': [12,-12,12,-12,12,-12,12,-12,12,-12],
+  'bass boost':      [6,5,4,2,0,0,0,0,0,0],
+  'single 31Hz':     [12,0,0,0,0,0,0,0,0,0],
+  'single 250Hz':    [0,0,0,12,0,0,0,0,0,0],
+  'single 1k':       [0,0,0,0,0,12,0,0,0,0],
+  'single 4k':       [0,0,0,0,0,0,0,12,0,0],
+  'single 16k':      [0,0,0,0,0,0,0,0,0,12],
+};
+
+/** Render the solved chain and measure it — never trust the model alone. */
+async function renderedResponseAt(bands,gains,sr,freqs,N=32768){
+  const ctx=new OfflineAudioContext(1,N,sr);
+  const buf=ctx.createBuffer(1,N,sr); buf.getChannelData(0)[0]=1;
+  const s=ctx.createBufferSource(); s.buffer=buf; let node=s;
+  for(const b of bands){const f=ctx.createBiquadFilter();f.type=b.type;f.frequency.value=b.frequencyHz;f.Q.value=b.q;f.gain.value=gains[b.index];node.connect(f);node=f;}
+  node.connect(ctx.destination); s.start();
+  const ir=(await ctx.startRendering()).getChannelData(0);
+  return freqs.map(hz=>{const w=2*Math.PI*hz/sr;let re=0,im=0;
+    for(let n=0;n<ir.length;n++){const a=w*n;re+=ir[n]*Math.cos(a);im-=ir[n]*Math.sin(a);}
+    return 20*Math.log10(Math.sqrt(re*re+im*im));});
+}
+
+const rippleBand=(bands,gains,sr)=>{ // criterion 2 window: 62 Hz .. 8 kHz
+  const f=logFreqs(62,8000,300); const r=chainResponseDb(chainCoeffs(bands,gains,sr),f,sr);
+  return Math.max(...r)-Math.min(...r);
+};
+
+// ── P0-1: solver on the SHIPPED topology, across sample rates ────────────────
+head('P0-1 — solver on shipped topology (9 peaking + highshelf@16k), Q=1.4142');
+log('  every number below is for the topology we actually ship, not the 10x-peaking sim','info');
+STUDY.p01={};
+for(const sr of [44100,48000,96000]){
+  const bands=buildBands();
+  log(`\n  sampleRate ${sr} Hz`,'info');
+  log('    preset            residual  maxSolved  iters  clamp   ripple(62-8k)');
+  const rows={};
+  for(const [name,want] of Object.entries(PRESETS)){
+    const s=solveBandGains(bands,want,sr);
+    const rip=rippleBand(bands,s.gainsDb,sr);
+    rows[name]={residualDb:+s.residualDb.toFixed(4),maxSolvedDb:+s.maxSolvedDb.toFixed(2),
+                iterations:s.iterations,clamped:s.clamped,rippleDb:+rip.toFixed(3),
+                solved:s.gainsDb.map(v=>+v.toFixed(2))};
+    const ok=s.residualDb<=0.25;
+    log(`    ${name.padEnd(17)} ${s.residualDb.toFixed(4).padStart(7)}  ${s.maxSolvedDb.toFixed(2).padStart(8)}  ${String(s.iterations).padStart(4)}  ${(s.clamped?'YES':'no').padStart(5)}  ${rip.toFixed(2).padStart(7)}`,ok?'pass':'fail');
+  }
+  STUDY.p01[sr]=rows;
+}
+
+// Gate summary
+head('Phase-2 gates');
+{
+  const sr=48000,bands=buildBands();
+  let worstRes=0,worstName='',worstMax=0;
+  for(const [name,want] of Object.entries(PRESETS)){
+    const s=solveBandGains(bands,want,sr);
+    if(s.residualDb>worstRes){worstRes=s.residualDb;worstName=name;}
+    worstMax=Math.max(worstMax,s.maxSolvedDb);
+  }
+  const rip=rippleBand(bands,solveBandGains(bands,PRESETS['all +12'],sr).gainsDb,sr);
+  const g=(n,a,op,l)=>{const ok=op==='<='?a<=l:a>=l;log(`  ${ok?'PASS':'FAIL'}  ${n.padEnd(46)} ${a.toFixed(4)} (${op} ${l})`,ok?'pass':'fail');return ok;};
+  STUDY.gates={
+    centerAccuracy:{worst:+worstRes.toFixed(4),preset:worstName,pass:g('C1 worst center residual (12 presets)',worstRes,'<=',0.25)},
+    ripple:{value:+rip.toFixed(3),pass:g('C2 ripple 62Hz-8kHz [all +12]',rip,'<=',1.5)},
+    solverBounds:{maxSolved:+worstMax.toFixed(2),pass:g('C7 worst solved filter gain',worstMax,'<=',24)},
+  };
+  log(`  worst preset was: ${worstName}`,'info');
+}
+
+// ── verify the solver against RENDERED audio, not just the model ─────────────
+head('Render check — solved gains through real BiquadFilterNodes');
+{
+  const sr=48000,bands=buildBands();
+  for(const name of ['all +12','V-shape','alternating ±12']){
+    const s=solveBandGains(bands,PRESETS[name],sr);
+    const got=await renderedResponseAt(bands,s.gainsDb,sr,CENTER_FREQUENCIES);
+    let worst=0,at=0;
+    CENTER_FREQUENCIES.forEach((f,i)=>{const e=Math.abs(got[i]-PRESETS[name][i]);if(e>worst){worst=e;at=f;}});
+    const ok=worst<=0.25;
+    log(`  ${ok?'PASS':'FAIL'}  rendered center error [${name}] ${worst.toFixed(4)} dB @${at} Hz`,ok?'pass':'fail');
+    STUDY[`render_${name}`]={worstDb:+worst.toFixed(4),atHz:at};
+  }
+}
+
+// ── P0-2 / P0-3: edge bands, with acceptance targets stated ──────────────────
+head('P0-2/P0-3 — edge-band delivery (the untested window)');
+{
+  const sr=48000;
+  const variants={
+    'band1=peaking  band10=highshelf': buildBands(),
+    'band1=lowshelf band10=highshelf': buildBands({lowBandType:'lowshelf'}),
+    'band1=peaking  band10=peaking':   buildBands({highBandType:'peaking'}),
+  };
+  const LOW=[20,25,31], HIGH=[16000,18000,20000];
+  STUDY.edge={};
+  for(const [label,bands] of Object.entries(variants)){
+    const want=[...PRESETS['bass boost']]; want[0]=12;      // exercise band 1 hard
+    const s1=solveBandGains(bands,[12,0,0,0,0,0,0,0,0,0],sr);
+    const s10=solveBandGains(bands,[0,0,0,0,0,0,0,0,0,12],sr);
+    const lo=chainResponseDb(chainCoeffs(bands,s1.gainsDb,sr),LOW,sr);
+    const hi=chainResponseDb(chainCoeffs(bands,s10.gainsDb,sr),HIGH,sr);
+    log(`\n  ${label}`,'info');
+    log(`    band1 +12 -> 20Hz ${lo[0].toFixed(2)}  25Hz ${lo[1].toFixed(2)}  31Hz ${lo[2].toFixed(2)}   (solved ${s1.gainsDb[0].toFixed(2)} dB)`);
+    log(`    band10+12 -> 16k ${hi[0].toFixed(2)}  18k ${hi[1].toFixed(2)}  20k ${hi[2].toFixed(2)}   (solved ${s10.gainsDb[9].toFixed(2)} dB)`);
+    STUDY.edge[label]={low:{f:LOW,db:[...lo].map(v=>+v.toFixed(2)),solved:+s1.gainsDb[0].toFixed(2)},
+                       high:{f:HIGH,db:[...hi].map(v=>+v.toFixed(2)),solved:+s10.gainsDb[9].toFixed(2)}};
+  }
+}
+
+// ── Q study: bands.js flags DEFAULT_Q as unmeasured ─────────────────────────
+head('Q study — is Q=1.4142 the right choice for 1-octave spacing?');
+{
+  const sr=48000; STUDY.q={};
+  log('    Q       worstResidual  maxSolved  ripple[all+12]');
+  for(const q of [1.0,1.2,1.4142,1.7,2.0]){
+    const bands=buildBands({q});
+    let wr=0,mx=0;
+    for(const want of Object.values(PRESETS)){const s=solveBandGains(bands,want,sr);wr=Math.max(wr,s.residualDb);mx=Math.max(mx,s.maxSolvedDb);}
+    const rip=rippleBand(bands,solveBandGains(bands,PRESETS['all +12'],sr).gainsDb,sr);
+    STUDY.q[q]={worstResidual:+wr.toFixed(4),maxSolved:+mx.toFixed(2),ripple:+rip.toFixed(3)};
+    log(`    ${String(q).padEnd(7)} ${wr.toFixed(4).padStart(12)}  ${mx.toFixed(2).padStart(9)}  ${rip.toFixed(3).padStart(8)}`);
+  }
+}
+
+// ── headroom of the solved presets ──────────────────────────────────────────
+head('Headroom required by each solved preset (48 kHz)');
+{
+  const sr=48000,bands=buildBands(); STUDY.headroom={};
+  for(const [name,want] of Object.entries(PRESETS)){
+    if(name==='flat')continue;
+    const s=solveBandGains(bands,want,sr);
+    const h=autoHeadroom(bands,s.gainsDb,sr);
+    STUDY.headroom[name]={peakDb:+h.peakDb.toFixed(2),preampDb:+h.preampDb.toFixed(2),atHz:Math.round(h.peakFreqHz)};
+    log(`    ${name.padEnd(17)} peak ${h.peakDb.toFixed(2).padStart(6)} dB @${String(Math.round(h.peakFreqHz)).padStart(5)} Hz -> preamp ${h.preampDb.toFixed(2).padStart(7)} dB`);
+  }
+}
+
+window.__STUDY__=STUDY;
+head('done');
+</script>

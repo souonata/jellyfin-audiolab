@@ -1,0 +1,15 @@
+{
+  "category": "General",
+  "guid": "32f7ead3-1770-506b-9682-fb75f139b367",
+  "name": "AudioLab",
+  "description": "10-band equalizer, loudness normalization and a peak limiter for web music playback. Unofficial; not affiliated with the Jellyfin project.",
+  "owner": "souonata",
+  "overview": "Equalizer for the Jellyfin web player",
+  "targetAbi": "10.11.0.0",
+  "version": "__VERSION__",
+  "timestamp": "__TIMESTAMP__",
+  "changelog": "",
+  "status": "Active",
+  "autoUpdate": true,
+  "imagePath": ""
+}

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><title>AudioLab</title></head>
+<body>
+<div id="AudioLabConfigPage" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-checkbox">
+  <div data-role="content">
+    <div class="content-primary">
+      <form id="AudioLabConfigForm">
+        <h2>AudioLab</h2>
+        <p>
+          A 10-band equalizer, loudness normalization and a peak limiter for the web
+          music player. All processing happens in your browser — the server only
+          delivers the code.
+        </p>
+
+        <div class="checkboxContainer checkboxContainer-withDescription">
+          <label class="emby-checkbox-label">
+            <input id="DisableScriptInjection" type="checkbox" is="emby-checkbox" />
+            <span>Disable the equalizer</span>
+          </label>
+          <div class="fieldDescription checkboxFieldDescription">
+            Stops the client script from being added to the web interface, without
+            uninstalling the plugin. Use this if a Jellyfin update breaks playback:
+            it takes effect on the next page reload.
+          </div>
+        </div>
+
+        <div class="fieldDescription" style="margin-top:1.5em">
+          <strong>Requires HTTPS for the limiter.</strong> AudioWorklet — which the peak
+          limiter is built on — only exists in a secure context. Over plain
+          <code>http://</code> on a LAN address the equalizer still works, but the
+          limiter is unavailable and headroom falls back to a conservative,
+          audibly quieter setting.
+        </div>
+
+        <div class="fieldDescription" style="margin-top:1em">
+          Unofficial. Not affiliated with or endorsed by the Jellyfin project.
+        </div>
+
+        <button is="emby-button" type="submit" class="raised button-submit block">
+          <span>Save</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script type="text/javascript">
+    var AudioLabConfig = { pluginUniqueId: '32f7ead3-1770-506b-9682-fb75f139b367' };
+
+    document.querySelector('#AudioLabConfigPage')
+      .addEventListener('pageshow', function () {
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(AudioLabConfig.pluginUniqueId).then(function (config) {
+          document.querySelector('#DisableScriptInjection').checked = !!config.DisableScriptInjection;
+          Dashboard.hideLoadingMsg();
+        });
+      });
+
+    document.querySelector('#AudioLabConfigForm')
+      .addEventListener('submit', function (e) {
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(AudioLabConfig.pluginUniqueId).then(function (config) {
+          config.DisableScriptInjection = document.querySelector('#DisableScriptInjection').checked;
+          ApiClient.updatePluginConfiguration(AudioLabConfig.pluginUniqueId, config)
+            .then(Dashboard.processPluginConfigurationUpdateResult);
+        });
+        e.preventDefault();
+        return false;
+      });
+  </script>
+</div>
+</body>
+</html>

@@ -1,0 +1,160 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — preset loudness match</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap} h2{color:#fff;font-size:13px;margin:1.3em 0 .3em}
+ .pass{color:#4caf50}.fail{color:#ff5252}.info{color:#64b5f6}
+</style>
+<h1 style="font-size:14px">Do presets stay at the same level as Flat?</h1>
+<pre id="out">running…</pre>
+<script type="module">
+/*
+ * Reported by a listener, not by this suite: "every preset lowers everything instead of
+ * keeping the average level — Flat is louder and sounds better."
+ *
+ * They were right, and the bug was conceptual. Headroom was computed from the PEAK of
+ * the response, which answers "how far down so nothing clips" — the correct question
+ * for clipping and the wrong one for level. The Rock preset peaks +3 dB in two narrow
+ * places, so the whole track dropped ~5.6 dB while only those places came back up.
+ * Louder is reliably judged as better, so that quietly rigged every A/B comparison.
+ *
+ * This measures the thing the listener actually noticed: integrated loudness (BS.1770)
+ * of the same pink noise rendered through each preset, against Flat.
+ */
+import { EqGraph } from '../dsp/graph.js';
+import { BUILTIN_PRESETS } from '../dsp/presets.js';
+import { integratedLoudness } from '../dsp/lufs.js';
+import { buildBands, autoHeadroom, loudnessDeltaDb } from '../dsp/bands.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+const head=s=>log(`\n<h2>${s}</h2>`);
+const check=(name, ok, detail)=>{ ok?pass++:fail++;
+  log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(46)} ${detail}`, ok?'pass':'fail'); return ok; };
+
+const SR = 48000, DUR = 12;
+
+/** Pink noise: equal power per octave, a fair stand-in for music's spectrum. */
+function pink(n, seed = 12345) {
+  // Voss-McCartney, deterministic so runs are comparable.
+  let s = seed >>> 0;
+  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return (s / 4294967296) * 2 - 1; };
+  const rows = 16, vals = new Float64Array(rows);
+  let running = 0;
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let k = i === 0 ? rows - 1 : Math.min(rows - 1, Math.log2(i & -i) | 0);
+    running -= vals[k]; vals[k] = rnd(); running += vals[k];
+    y[i] = (running + rnd() * 0.5) / (rows * 0.6);
+  }
+  return y;
+}
+
+/** Render pink noise through a real EqGraph offline and return its integrated LUFS. */
+async function renderLufs(gainsDb, { limiterAvailable }) {
+  const n = SR * DUR;
+  const ctx = new OfflineAudioContext(2, n, SR);
+  const buf = ctx.createBuffer(2, n, SR);
+  const src0 = pink(n, 7), src1 = pink(n, 99);
+  buf.getChannelData(0).set(src0.map((v) => v * 0.25));
+  buf.getChannelData(1).set(src1.map((v) => v * 0.25));
+
+  const node = ctx.createBufferSource();
+  node.buffer = buf;
+
+  const graph = new EqGraph(ctx, node, {});
+  // The real limiter is an AudioWorklet and is tested separately; here we only need the
+  // headroom POLICY that its presence selects, so declare it and leave the chain alone.
+  graph.limiterAvailable = limiterAvailable;
+  graph.setEnabled(true);
+  graph.setCurve(gainsDb);
+  // EqGraph wires itself to ctx.destination in its constructor; nothing to connect.
+
+  node.start();
+  const rendered = await ctx.startRendering();
+  const chans = [rendered.getChannelData(0), rendered.getChannelData(1)];
+  const { integratedLufs } = integratedLoudness(chans, SR);
+  return { lufs: integratedLufs, preampDb: graph.preampDb, mode: graph.headroomMode,
+           peakSafeDb: graph.peakSafeDb, matchedDb: graph.loudnessMatchedDb };
+}
+
+const flat = new Array(10).fill(0);
+const bands = buildBands();
+
+// ── the analytic prediction, before touching any audio ──────────────────────
+head('Predicted headroom per preset (analytic)');
+for (const p of BUILTIN_PRESETS.slice(0, 8)) {
+  const peakSafe = autoHeadroom(bands, p.gainsDb, SR).preampDb;
+  const delta = loudnessDeltaDb(bands, p.gainsDb, SR);
+  log(`  ${p.name.padEnd(20)} peak-safe ${peakSafe.toFixed(2).padStart(6)} dB   `
+    + `loudness Δ ${delta.toFixed(2).padStart(6)} dB   matched ${Math.min(0, -delta).toFixed(2).padStart(6)} dB`, 'info');
+}
+
+// ── measured: is the level actually preserved? ──────────────────────────────
+head('Measured integrated loudness vs Flat — WITH limiter (loudness-matched)');
+{
+  const ref = await renderLufs(flat, { limiterAvailable: true });
+  log(`  reference (Flat) = ${ref.lufs.toFixed(2)} LUFS`, 'info');
+
+  // Presets that boost. These are the ones the old peak-based rule punished hardest.
+  const names = ['Rock', 'Bass Boost', 'Classical', 'Pop', 'Electronic', 'Loudness'];
+  for (const name of names) {
+    const p = BUILTIN_PRESETS.find((x) => x.name === name);
+    if (!p) continue;
+    const r = await renderLufs(p.gainsDb, { limiterAvailable: true });
+    const d = r.lufs - ref.lufs;
+    check(`${name} stays within 1.5 LU of Flat`, Math.abs(d) <= 1.5,
+          `${r.lufs.toFixed(2)} LUFS (Δ${d >= 0 ? '+' : ''}${d.toFixed(2)} LU, preamp ${r.preampDb.toFixed(2)} dB, ${r.mode})`);
+  }
+}
+
+// ── the regression this replaces ────────────────────────────────────────────
+head('Without a limiter the conservative rule still applies (and still costs level)');
+{
+  const ref = await renderLufs(flat, { limiterAvailable: false });
+  const p = BUILTIN_PRESETS.find((x) => x.name === 'Rock');
+  const r = await renderLufs(p.gainsDb, { limiterAvailable: false });
+  const d = r.lufs - ref.lufs;
+  check('peak-safe mode is selected without a limiter', r.mode === 'peak-safe', r.mode);
+  check('and it is measurably quieter — the cost of no limiter', d < -1.5,
+        `Δ${d.toFixed(2)} LU (preamp ${r.preampDb.toFixed(2)} dB)`);
+  log('  This is the OLD behaviour for every preset, in every session. It is why the', 'info');
+  log('  limiter matters beyond clipping: without it, level-matching is unaffordable.', 'info');
+}
+
+// ── silence recovery ────────────────────────────────────────────────────────
+head('Bypass restores audio when the graph goes silent');
+{
+  // A user reported total silence on a phone we cannot test here. Since
+  // createMediaElementSource is irreversible, a graph that emits nothing costs the
+  // user their music, not their equalizer — so the watchdog now abandons the chain and
+  // wires the source straight to the speakers. This proves the wire is a true bypass.
+  const n = SR * 2;
+  const ctx = new OfflineAudioContext(1, n, SR);
+  const buf = ctx.createBuffer(1, n, SR);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = 0.5 * Math.sin(2 * Math.PI * 440 * i / SR);
+  const node = ctx.createBufferSource(); node.buffer = buf;
+
+  const graph = new EqGraph(ctx, node, {});
+  graph.setEnabled(true);
+  graph.setCurve([12, 12, 12, 12, 12, 12, 12, 12, 12, 12]);   // heavy processing...
+  const r = graph.recoverByBypass();                           // ...then give up on it
+  node.start();
+  const out = (await ctx.startRendering()).getChannelData(0);
+
+  let peak = 0;
+  for (let i = SR; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
+  check('bypass reports success', r.ok, JSON.stringify(r));
+  check('audio reaches the destination after bypass', peak > 0.45, `peak ${peak.toFixed(4)}`);
+  // Identity, not "roughly right": the whole point is that no processing survives.
+  check('bypass is the untouched source (no EQ, no headroom)', Math.abs(peak - 0.5) < 0.002,
+        `peak ${peak.toFixed(4)} vs 0.5`);
+  check('a second bypass is refused', !graph.recoverByBypass().ok, 'idempotent');
+}
+
+head(fail===0 ? `ALL ${pass} ASSERTIONS PASSED` : `${fail} FAILED, ${pass} passed`);
+window.__RESULTS__={pass,fail};
+document.title = fail===0?'PASS':'FAIL';
+</script>
