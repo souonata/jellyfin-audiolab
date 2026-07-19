@@ -28,9 +28,12 @@ jobs:
       # The end-to-end suite needs a live Jellyfin and cannot run here. What CAN run is
       # everything that only needs a browser — the DSP measurements, the classifier, the
       # loudness match. Publishing without them would be publishing untested numbers.
-      - run: npx playwright install --with-deps chromium firefox
+      #
+      # WebKit is included deliberately. The first CI runs installed only two engines,
+      # WebKit failed to launch, and the runner reported success anyway — every suite had
+      # in fact failed to connect at all. Zero assertions ran under a green check mark.
+      - run: npx playwright install --with-deps chromium firefox webkit
       - run: node tests/run-matrix.mjs
-        env: { AUDIOLAB_MATRIX_ENGINES: 'chromium,firefox' }
 
       - run: node build/bundle.mjs
       # mkdir -p because Resources/ holds exactly one file, that file is generated and

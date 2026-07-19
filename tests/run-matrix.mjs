@@ -10,13 +10,49 @@
  * numbers. Divergence is DATA, not automatically a failure -- the point is to find
  * out, and to say so honestly in the compatibility matrix.
  *
- * Usage:  python -m http.server 8777   (from the repo root)
- *         node tests/run-matrix.mjs
+ * Usage:  node tests/run-matrix.mjs
+ *
+ * It serves the repository itself. It used to expect `python -m http.server 8777` to
+ * already be running, which worked on a machine where it always was — and in CI, where
+ * nothing started it, every suite failed with CONNECTION_REFUSED while the run still
+ * reported success. Zero assertions executed, green pipeline. Owning the server removes
+ * the setup step that could be silently missing.
+ *
+ * Engines: set AUDIOLAB_MATRIX_ENGINES=chromium,firefox to skip one that is not
+ * installed. An engine that cannot launch is a FAILURE, not a skip — otherwise a
+ * missing browser reads exactly like a passing one.
  */
 
 import { chromium, firefox, webkit } from 'playwright';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 
-const BASE = process.env.AUDIOLAB_BASE || 'http://127.0.0.1:8777';
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
+               '.json': 'application/json', '.css': 'text/css' };
+
+const server = createServer(async (req, res) => {
+  const rel = decodeURIComponent(req.url.split('?')[0]);
+  const file = path.join(ROOT, rel);
+  // Never serve outside the repository, even from a test harness.
+  if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(body);
+  } catch { res.writeHead(404); res.end('not found'); }
+});
+// Port 0 = whatever is free. A fixed port collides with a stale server from an earlier
+// session — which happened on the first run of this very code, and would otherwise have
+// meant the suites silently ran against someone else's files.
+await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(Number(process.env.AUDIOLAB_PORT || 0), '127.0.0.1', resolve);
+});
+
+const BASE = process.env.AUDIOLAB_BASE || `http://127.0.0.1:${server.address().port}`;
 const SUITES = [
   ['measure', '/tests/measure.html'],
   ['dsp-quality', '/tests/dsp-quality.html'],
@@ -26,7 +62,13 @@ const SUITES = [
   ['limiter', '/tests/limiter.html'],
   ['ui', '/tests/ui.html'],
 ];
-const ENGINES = [['chromium', chromium], ['firefox', firefox], ['webkit', webkit]];
+const ALL_ENGINES = { chromium, firefox, webkit };
+const ENGINES = (process.env.AUDIOLAB_MATRIX_ENGINES || 'chromium,firefox,webkit')
+  .split(',').map((n) => n.trim()).filter(Boolean)
+  .map((n) => {
+    if (!ALL_ENGINES[n]) throw new Error(`unknown engine "${n}"`);
+    return [n, ALL_ENGINES[n]];
+  });
 
 const results = {};
 
@@ -138,6 +180,8 @@ for (const [eng, suites] of Object.entries(results)) {
     }
   }
 }
+
+server.close();
 
 if (unwaived) {
   console.log(`\n${unwaived} unwaived failure(s) - failing the run.`);
