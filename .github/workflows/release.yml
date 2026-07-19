@@ -33,7 +33,12 @@ jobs:
         env: { AUDIOLAB_MATRIX_ENGINES: 'chromium,firefox' }
 
       - run: node build/bundle.mjs
-      - run: cp dist/audiolab.js plugin/Jellyfin.Plugin.AudioLab/Resources/audiolab.js
+      # mkdir -p because Resources/ holds exactly one file, that file is generated and
+      # gitignored, and git does not track empty directories — so the folder is absent
+      # in a fresh clone. It built fine locally, where the folder had existed all along.
+      - run: |
+          mkdir -p plugin/Jellyfin.Plugin.AudioLab/Resources
+          cp dist/audiolab.js plugin/Jellyfin.Plugin.AudioLab/Resources/audiolab.js
 
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: '9.0.x' }
