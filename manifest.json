@@ -9,12 +9,12 @@
     "imageUrl": "",
     "versions": [
       {
-        "version": "0.1.7.0",
+        "version": "0.1.8.0",
         "changelog": "",
         "targetAbi": "10.11.0.0",
-        "sourceUrl": "https://github.com/souonata/jellyfin-audiolab/releases/download/v0.1.7/audiolab_0.1.7.zip",
-        "checksum": "8d373b230606cd400e996dc3052aab48",
-        "timestamp": "2026-07-19T17:12:21Z"
+        "sourceUrl": "https://github.com/souonata/jellyfin-audiolab/releases/download/v0.1.8/audiolab_0.1.8.zip",
+        "checksum": "7d50d48ca5a6927721ea8708bd79bcd3",
+        "timestamp": "2026-07-19T17:36:32Z"
       }
     ]
   }
