@@ -1292,3 +1292,72 @@ música porque um plugin de equalizador lançou exceção é pior que um equaliz
 
 O `?v=` é cache key — sem ele, navegador e service worker do Jellyfin continuam
 executando o build anterior mesmo após hard refresh (E-017).
+
+---
+
+## E-021 — Botão invisível no celular, e uma recuperação que faltava (2026-07-19)
+
+Relato do usuário: no celular (Brave e Safari) **sem som e sem botão**, enquanto o app
+oficial do Jellyfin funcionava. A suspeita dele era que o problema não fosse nosso.
+
+Metade era. Emulando um telefone (Playwright, Pixel 7) contra o staging:
+
+```
+btnInDom: true, btnVisible: false, computed display: "none"
+```
+
+O layout de celular do Jellyfin aplica `display:none` a tudo em `.nowPlayingBarRight`
+exceto play/pause e próxima faixa. O botão estava no DOM e invisível **em todo
+telefone**, desde sempre — e nenhum teste de desktop poderia ter visto. Corrigido com
+`display:inline-flex` inline, que vence a regra de classe deles. Agora 20/20 também em
+mobile.
+
+### A outra metade: silêncio que não consigo reproduzir
+
+Não reproduzi o silêncio em emulação — áudio flui normalmente. Sem um aparelho real, a
+resposta honesta não é adivinhar a causa, e sim **garantir que a consequência não seja o
+usuário perder a música**.
+
+`createMediaElementSource()` é irreversível: uma vez roteado o elemento para o grafo, ele
+nunca mais toca sozinho. Então um grafo mudo custa a música, não o equalizador — troca
+que ninguém aceitou. `EqGraph.recoverByBypass()` abandona a cadeia e liga a fonte direto
+no destino. O `SilenceWatchdog` o aciona com seu predicado estrito (pico **exatamente
+zero** enquanto `currentTime` avança, sem mute, contexto rodando) — música baixinha nunca
+satisfaz isso; grafo quebrado sempre.
+
+Medido em render offline: seno de 440 Hz a 0,5, EQ com todas as bandas em +12 dB,
+`recoverByBypass()`, pico de saída **0,5000** — identidade, sem EQ e sem headroom. E o
+segundo bypass é recusado.
+
+É mitigação, não diagnóstico. Está dito assim no README.
+
+---
+
+## E-022 — Publicado (2026-07-19)
+
+`github.com/souonata/jellyfin-audiolab`, MIT, v0.1.8.
+
+**Antes de publicar, o repositório foi limpo.** Continha endereços da LAN, o hostname
+real do servidor e a senha do usuário de teste em código versionado. O `e2e-playback.mjs`
+passou a exigir `AUDIOLAB_TEST_BASE/_USER/_PASS` do ambiente, a desativação da
+verificação TLS virou `--insecure-tls` explícito (nunca o padrão) e a guarda de produção
+virou `AUDIOLAB_TEST_FORBID_HOSTS`, configurável, em vez de citar um host. O `HANDOFF.md`
+ficou de fora do repositório público: é caderno operacional com IDs de container.
+
+**Verificado pelo caminho do usuário final, não pelo meu:**
+
+| passo | resultado |
+|---|---|
+| `manifest.json` via raw.githubusercontent | servido, ABI 10.11.0.0 |
+| checksum do release vs manifesto | `7d50d48c…` idêntico |
+| `POST /Repositories` + `POST /Packages/Installed` | 204 |
+| plugin instalado pelo catálogo | `Loaded plugin: "AudioLab" "0.1.8.0"` |
+| injeção | `AudioLab: client script injected into index.html at request time` |
+| E2E desktop / mobile | **20/20 e 20/20** |
+
+O primeiro `POST /Packages/Installed` devolveu **404**: o repositório tinha acabado de ser
+adicionado e o catálogo ainda não fora buscado. Repetir resolveu — vale saber, porque o
+404 não diz isso.
+
+Produção (CT 203) migrada do `install.sh` para o plugin: `index.html` sem marcador,
+`dpkg --verify` limpo, hook do APT removido.
