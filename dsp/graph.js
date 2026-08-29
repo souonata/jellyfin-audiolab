@@ -279,16 +279,42 @@ export class EqGraph {
     }
     try {
       await this.ctx.audioWorklet.addModule(moduleUrl);
-      const node = new AudioWorkletNode(this.ctx, 'audiolab-limiter', {
+      return this.attachLoadedLimiter({ ceilingDb, lookahead });
+    } catch (err) {
+      this.limiterAvailable = false;
+      this.limiterError = (err && err.message) || 'limiter failed to load';
+      this._apply();   // re-assert headroom now that it is the only protection
+      return { ok: false, reason: this.limiterError };
+    }
+  }
+
+  /**
+   * Insert a limiter whose processor module is already loaded in this AudioContext.
+   *
+   * Video uses this synchronous path. Its element is born inside Jellyfin's play()
+   * flow, so awaiting addModule there would let decoded audio start before the graph
+   * was complete and require a live disconnect. The video context preloads the module
+   * while the library UI is idle, then calls this method during loadstart.
+   */
+  attachLoadedLimiter({ ceilingDb = -1, lookahead = 128 } = {}) {
+    if (this.limiter) return { ok: true };
+    if (typeof AudioWorkletNode === 'undefined') {
+      this.limiterAvailable = false;
+      this.limiterError = 'AudioWorklet is not supported in this browser';
+      this._apply();
+      return { ok: false, reason: this.limiterError };
+    }
+    const last = this.filters[this.filters.length - 1];
+    let node = null;
+    try {
+      node = new AudioWorkletNode(this.ctx, 'audiolab-limiter', {
         processorOptions: { lookahead },
-        outputChannelCount: [2],
       });
       node.parameters.get('ceiling').value = Math.pow(10, ceilingDb / 20);
       node.port.onmessage = (e) => { this.limiterReport = e.data; };
 
       // Splice between the last filter and the analyser. Safe here only because
       // this runs before playback; the caller guarantees that by awaiting it.
-      const last = this.filters[this.filters.length - 1];
       last.disconnect();
       last.connect(node);
       node.connect(this.analyser);
@@ -300,11 +326,26 @@ export class EqGraph {
       this._apply();
       return { ok: true };
     } catch (err) {
+      // A constructor/connect failure must not leave the media element routed into a
+      // disconnected graph. Restore the pre-limiter edge before reporting fallback.
+      try { last.disconnect(); } catch { /* already disconnected */ }
+      try { node && node.disconnect(); } catch { /* not connected */ }
+      try { last.connect(this.analyser); } catch { /* watchdog will attempt bypass */ }
       this.limiterAvailable = false;
       this.limiterError = (err && err.message) || 'limiter failed to load';
       this._apply();   // re-assert headroom now that it is the only protection
       return { ok: false, reason: this.limiterError };
     }
+  }
+
+  /** Release a graph whose media element has been permanently removed. */
+  dispose() {
+    const nodes = [this.source, this.volComp, this.normGain, this.headroom,
+      ...this.filters, this.limiter, this.analyser].filter(Boolean);
+    for (const node of nodes) {
+      try { node.disconnect(); } catch { /* teardown is best-effort */ }
+    }
+    this._disposed = true;
   }
 
   /**

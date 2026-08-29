@@ -28,12 +28,17 @@ export class EqButton {
    * @param {() => {state:string,text:string,canProcess:boolean}} opts.getStatus
    * @param {Document} [opts.document]
    * @param {(intensity:string) => void} [opts.onIntensityChange]
+   * @param {(gainsDb:number[], presetId:string|null, meta:object) => void} [opts.onGraphChange]
+   * @param {'audio'|'video'} [opts.mediaKind]
    */
-  constructor({ graph, getStatus, document: doc = document, onIntensityChange }) {
+  constructor({ graph, getStatus, document: doc = document, onIntensityChange,
+                onGraphChange, mediaKind = 'audio' }) {
     this.graph = graph;
     this.getStatus = getStatus;
     this.doc = doc;
     this.onIntensityChange = onIntensityChange || (() => {});
+    this.onGraphChange = onGraphChange || (() => {});
+    this.mediaKind = mediaKind;
     this.panel = null;
     this.dialog = null;
   }
@@ -41,13 +46,21 @@ export class EqButton {
   /** Idempotent. Safe to call on every route change. */
   mount() {
     const doc = this.doc;
-    if (doc.getElementById(BTN_ID)) return { mounted: false, reason: 'already present' };
-
-    const host =
-      doc.querySelector('.nowPlayingBarRight')
-      || doc.querySelector('.nowPlayingSecondaryButtons')
-      || null;
+    const host = this.mediaKind === 'video'
+      ? doc.querySelector('#videoOsdPage .videoOsdBottom-maincontrols .buttons')
+        || doc.querySelector('.videoOsdBottom-maincontrols .buttons')
+      : doc.querySelector('.nowPlayingBarRight')
+        || doc.querySelector('.nowPlayingSecondaryButtons');
     if (!host) return { mounted: false, reason: 'no mount point on this page' };
+
+    const existing = doc.getElementById(BTN_ID);
+    if (existing) {
+      this.button = existing;
+      const moved = existing.parentElement !== host;
+      if (moved) host.appendChild(existing);
+      this.refreshState();
+      return { mounted: false, moved, reason: 'already present' };
+    }
 
     const btn = doc.createElement('button');
     btn.id = BTN_ID;
@@ -83,11 +96,23 @@ export class EqButton {
     return { mounted: true };
   }
 
+  /** Switch the UI between the persistent music graph and a movie/episode graph. */
+  setGraph(graph, { mediaKind = this.mediaKind } = {}) {
+    if (!graph) return false;
+    const changed = graph !== this.graph || mediaKind !== this.mediaKind;
+    if (changed) this.close(); // an open panel holds direct references to its graph
+    this.graph = graph;
+    this.mediaKind = mediaKind;
+    this.mount();
+    this.refreshState();
+    return changed;
+  }
+
   /** Reflect on/off and availability on the button itself. */
   refreshState() {
     if (!this.button) return;
     const st = this.getStatus ? this.getStatus() : { canProcess: true, text: '' };
-    const on = !!this.graph.enabled;
+    const on = !!(this.graph && this.graph.enabled);
     const active = on && st.canProcess;
     this.button.classList.toggle('audiolab-on', active);
 
@@ -130,16 +155,17 @@ export class EqButton {
     // An explicit width also gives the @container query inside EqPanel something
     // stable to match, instead of a size that depends on the host's stylesheet.
     dlg.style.cssText =
-      'position:fixed;right:1rem;bottom:5.5rem;z-index:1000;max-height:70vh;overflow:auto;'
+      `position:fixed;right:1rem;bottom:${this.mediaKind === 'video' ? '7rem' : '5.5rem'};z-index:1000;max-height:70vh;overflow:auto;`
       + 'width:min(22rem,calc(100vw - 2rem));box-sizing:border-box;'
       + 'border-radius:.5rem;box-shadow:0 .5rem 2rem rgba(0,0,0,.5);'
       + 'background:var(--audiolab-surface,#202020);color:inherit';
 
     this.panel = new EqPanel({
       graph: this.graph, document: doc, getStatus: this.getStatus,
+      mediaKind: this.mediaKind,
       // Without this the panel changes the audio and the icon keeps showing the old
       // state: nothing else connects the two.
-      onChange: () => this.refreshState(),
+      onChange: (...args) => { this.onGraphChange(...args); this.refreshState(); },
       onIntensityChange: (intensity) => this.onIntensityChange(intensity),
     });
     this.panel.mount(dlg);

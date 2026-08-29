@@ -52,11 +52,32 @@ facilmente irrita. Só é defensável com travas rígidas:
 
 Curva-alvo de fone (AutoEQ) fica como funcionalidade adicional, não como definição do v1.
 
-## D4 — Escopo v1: **SOMENTE ÁUDIO/MÚSICA**
+## D4 — Escopo v1: **SOMENTE ÁUDIO/MÚSICA** _(superada no v0.2)_
 
 `htmlVideoPlayer` usa elemento separado, exigiria um segundo grafo independente e traz
 risco de sincronia A/V. A própria normalização do Jellyfin é só de áudio (0 filmes/
 episódios têm LUFS, mesmo com `EnableLUFSScan=true`). Vídeo = v2.
+
+## D9 — Vídeo v0.2: **SEGUNDO GRAFO, CAPTURA EM `loadstart`**
+
+O v2 previsto em D4 começou no v0.2. O `htmlVideoPlayer` cria um
+`<video class="htmlvideoplayer">` somente dentro de `play()` e o destrói ao sair. O
+AudioLab observa essa criação, espera `loadstart` para validar a URL e a política CORS,
+e só então chama `createMediaElementSource()`. O contexto de vídeo e o módulo do
+limiter são preparados antes do gesto de Play, permitindo montar o grafo completo de
+forma síncrona sem desconectar áudio ao vivo.
+
+Regras desta primeira entrega:
+
+- contexto separado com `latencyHint: "interactive"`; música continua usando
+  `"playback"`;
+- curva/estado de vídeo independentes dos de música e restaurados entre episódios;
+- `AudioWorkletNode` com contagem dinâmica de canais, preservando centro/surround até
+  o downmix do navegador;
+- Safari/WebKit recusado antes da captura; cross-origin sem CORS também;
+- normalização de filmes permanece neutra quando o Jellyfin não fornece LUFS;
+- Dialogue Clarity é EQ sobre o mix final, não separação do canal central;
+- Night Listening é apenas EQ; compressão de faixa dinâmica continua fora desta fase.
 
 ---
 

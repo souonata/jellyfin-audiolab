@@ -74,7 +74,9 @@ What is known about Safari comes from source, not from measurement:
 | Native Android / iOS / Android TV apps | ❌ | ❌ | Not the web player |
 | `IsRemote` media source | ❌ | ❌ | No CORS → the graph is specified to output silence. Gated before the node is created |
 | Browser in TV layout | ✅ DSP | ✅ | Bands are stacked vertically so Up/Down navigates. UI mount point differs |
-| Video playback | ❌ v1 | ❌ | Separate element and graph; out of scope |
+| Browser video, Chromium/Firefox | ✅ experimental | metadata only | Separate low-latency graph; button moves into the video OSD |
+| Browser video, Safari/WebKit | ❌ | ❌ | Refused before claim; HLS/Web Audio can produce irrecoverable silence |
+| Video via native MPV / cast | ❌ | ❌ | Audio is not decoded by the browser element |
 
 In every ❌ row the button is **disabled with an explanation**, never left looking
 active. An automated assertion sweeps all classifier states and fails if any
@@ -110,3 +112,6 @@ failures and made one engine look cleaner than another when they were identical.
    synthetic player states, not against a physical receiver.
 4. **Jellyfin Media Player untested** — its behaviour is inferred from source.
 5. Headless engines only; no test has yet run through real speakers.
+6. Movie/episode A/V sync has not been measured through a physical TV or HDMI
+   receiver. The implementation requests interactive latency and the limiter adds 127
+   samples, but hardware output buffering remains outside the browser test harness.

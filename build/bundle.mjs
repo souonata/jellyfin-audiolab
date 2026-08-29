@@ -43,7 +43,7 @@ const workletSrc = await readFile(path.join(root, 'dsp/limiter-worklet.js'), 'ut
 
 const banner = [
   `/* AudioLab ${VERSION} — 10-band equalizer, loudness normalization and peak limiter`,
-  ' * for Jellyfin web music playback. Unofficial; not affiliated with Jellyfin.',
+  ' * for Jellyfin web music, movies and series. Unofficial; not affiliated with Jellyfin.',
   ` * ${pkg.license} licensed. https://github.com/souonata/jellyfin-audiolab`,
   ' */',
   // Runs before any bundled module body, which is what lets main.js short-circuit past
@@ -77,7 +77,7 @@ const userscript = `// ==UserScript==
 // @name         AudioLab for Jellyfin
 // @namespace    https://github.com/souonata/jellyfin-audiolab
 // @version      ${VERSION}
-// @description  10-band equalizer, loudness normalization and a peak limiter for Jellyfin web music playback
+// @description  Browser-side audio tools for Jellyfin web music, movies and series
 // @author       AudioLab contributors
 // @license      ${pkg.license}
 // @match        *://*/web/

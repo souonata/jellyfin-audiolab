@@ -19,12 +19,13 @@ import { EqGraph } from '../dsp/graph.js';
 import { BUILTIN_PRESETS } from '../dsp/presets.js';
 import { classify, statusText, State, isProcessable } from './integration/classifier.js';
 import { SilenceWatchdog } from './integration/watchdog.js';
+import { videoEligibility } from './integration/video.js';
 import {
   ClaimPath, claimSource, ensureAudioElement, normalization,
   onFirstGesture, PATH_B_LIMITATIONS, selfTestWebAudio,
 } from './integration/claim.js';
 
-const VERSION = '0.1.10';
+const VERSION = '0.2.2';
 const WATCHDOG_INTERVAL_MS = 500;
 
 /**
@@ -53,9 +54,24 @@ class AudioLab {
     this.graph = null;
     this.claim = null;
     this.watchdog = null;
+    this.watchdogs = { audio: null, video: null };
     this.userId = null;
     this.presets = BUILTIN_PRESETS;
     this.listeners = new Set();
+    this.mediaKind = 'audio';
+    this.audioElement = null;
+    this.audioGraph = null;
+    this.audioClaim = null;
+    this.videoElement = null;
+    this.videoGraph = null;
+    this.videoClaim = null;
+    this.videoContext = null;
+    this.videoLimiterReady = false;
+    this.presetNames = { audio: '', video: '' };
+    this.videoSettings = {
+      baseRequestedDb: new Array(10).fill(0), intensity: 'min', enabled: false,
+      userPreampDb: 0, presetName: '',
+    };
   }
 
   /** @param {(s:{state:string,text:string,canProcess:boolean}) => void} fn */
@@ -76,17 +92,23 @@ class AudioLab {
     let player = null, info = null;
     try { player = pbm && pbm.getCurrentPlayer ? pbm.getCurrentPlayer() : null; } catch { /* ignore */ }
     try { info = pbm && pbm.getPlayerInfo ? pbm.getPlayerInfo() : null; } catch { /* ignore */ }
-    const el = this.element;
+    const expectedKind = player && player.id === 'htmlvideoplayer' ? 'video'
+      : player && player.id === 'htmlaudioplayer' ? 'audio'
+      : this.mediaKind;
+    const el = expectedKind === 'video' ? this.videoElement : this.audioElement;
     return {
       player, playerInfo: info,
-      hasAudioElement: !!document.querySelector('audio.mediaPlayerAudio'),
+      elementKind: expectedKind,
+      hasAudioElement: !!(this.audioGraph && document.querySelector('audio.mediaPlayerAudio')),
+      hasVideoElement: !!(this.videoGraph && this.videoElement && this.videoElement.isConnected),
       // Direct evidence that audio is being decoded here and now. readyState >= 2
       // (HAVE_CURRENT_DATA) means real decoded samples exist, not merely a URL.
       elementPlaying: !!(el && !el.paused && el.readyState >= 2 && el.currentSrc),
       currentSrc: el ? el.currentSrc : '',
       crossOrigin: el ? el.crossOrigin : null,
       pageOrigin: location.origin,
-      mediaSource: this.currentMediaSource || null,
+      mediaSource: expectedKind === 'video'
+        ? (this.videoMediaSource || null) : (this.currentMediaSource || null),
       isSafari: /^((?!chrome|android).)*safari/i.test(navigator.userAgent),
       hlsPlayerActive: !!(player && player._hlsPlayer),
       remoteRouteActive: !!(el && el.remote && el.remote.state === 'connected'),
@@ -135,15 +157,152 @@ class AudioLab {
       try { claim.upstream.disconnect(); } catch { /* may already be disconnected */ }
     }
     this.graph = new EqGraph(claim.ctx, head, { safariVolumeCompensation: isSafari });
+    this.audioElement = element;
+    this.audioGraph = this.graph;
+    this.audioClaim = claim;
     this.limitations = claim.path === ClaimPath.B ? PATH_B_LIMITATIONS : null;
 
-    this._startWatchdog();
+    this._startWatchdog('audio', element, this.graph);
     return { ok: true, path: claim.path, adopted };
   }
 
-  _startWatchdog() {
-    const el = this.element, graph = this.graph;
-    this.watchdog = new SilenceWatchdog({
+  /** Prepare the low-latency context/worklet before the user starts a video. */
+  prepareVideo(limiterUrl) {
+    if (this.videoContext) return { ok: true, ready: this.videoLimiterReady };
+    if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) {
+      this.videoUnavailableReason = 'video audio processing is not yet safe in Safari';
+      return { ok: false, reason: this.videoUnavailableReason };
+    }
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return { ok: false, reason: 'Web Audio API unavailable' };
+    try { this.videoContext = new Ctor({ latencyHint: 'interactive' }); }
+    catch {
+      try { this.videoContext = new Ctor(); }
+      catch (err) { return { ok: false, reason: (err && err.message) || String(err) }; }
+    }
+
+    // Register while the library is still idle, so the click that starts the movie
+    // resumes this context in capture phase before Jellyfin's async play path runs.
+    this._cancelVideoResume = onFirstGesture(window, () => {
+      this.videoContext.resume().catch(() => { /* a later gesture can retry */ });
+    });
+
+    if (!this.videoContext.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+      this.videoLimiterError = 'AudioWorklet is not supported in this browser';
+      return { ok: true, ready: false, reason: this.videoLimiterError };
+    }
+    this.videoLimiterPromise = this.videoContext.audioWorklet.addModule(limiterUrl)
+      .then(() => { this.videoLimiterReady = true; return { ok: true }; })
+      .catch((err) => {
+        this.videoLimiterError = (err && err.message) || 'video limiter failed to load';
+        return { ok: false, reason: this.videoLimiterError };
+      });
+    return { ok: true, ready: false };
+  }
+
+  /** Attach the current movie/episode element after loadstart exposed its source. */
+  attachVideoElement(element) {
+    if (element === this.videoElement && this.videoGraph) return { ok: true, existing: true };
+    const eligible = videoEligibility(element);
+    if (!eligible.ok) {
+      this.videoUnavailableReason = eligible.reason;
+      return eligible;
+    }
+    if (!this.videoContext) return { ok: false, retry: false, reason: 'video context is not prepared' };
+
+    let source;
+    try { source = this.videoContext.createMediaElementSource(element); }
+    catch (err) {
+      const reason = (err && err.message) || 'could not claim the video element';
+      this.videoUnavailableReason = reason;
+      return { ok: false, retry: false, reason };
+    }
+
+    const graph = new EqGraph(this.videoContext, source);
+    let limiter = { ok: false, reason: this.videoLimiterError || 'video limiter was not ready before playback' };
+    if (this.videoLimiterReady) limiter = graph.attachLoadedLimiter({ ceilingDb: -1 });
+    if (!limiter.ok) {
+      graph.limiterAvailable = false;
+      graph.limiterError = limiter.reason;
+    }
+
+    // A new element is created after a player teardown or stream rebuild. Restore the
+    // video curve only; music and film settings deliberately do not leak into each other.
+    const saved = this.videoSettings;
+    graph.setCurve(saved.baseRequestedDb);
+    graph.setIntensity(saved.intensity);
+    graph.setUserPreamp(saved.userPreampDb);
+    graph.setEnabled(saved.enabled);
+
+    this.videoElement = element;
+    this.videoGraph = graph;
+    this.videoClaim = { path: ClaimPath.A, ctx: this.videoContext, source, upstream: null, error: null };
+    this.videoUnavailableReason = null;
+    this.presetNames.video = saved.presetName || '';
+    this._startWatchdog('video', element, graph);
+    this.setActiveMedia('video');
+
+    // Usually already running from the pre-registered gesture; harmless if so.
+    this.videoContext.resume().catch(() => { /* status/watchdog remains honest */ });
+    return { ok: true, path: ClaimPath.A, limiter: limiter.ok };
+  }
+
+  detachVideoElement(element) {
+    if (!this.videoGraph || (element && element !== this.videoElement)) return false;
+    this.videoSettings = {
+      baseRequestedDb: this.videoGraph.baseRequestedDb.slice(),
+      intensity: this.videoGraph.intensity,
+      enabled: this.videoGraph.enabled,
+      userPreampDb: this.videoGraph.userPreampDb,
+      presetName: this.presetNames.video || '',
+    };
+    this._stopWatchdog('video');
+    this.videoGraph.dispose();
+    this.videoElement = null;
+    this.videoGraph = null;
+    this.videoClaim = null;
+    if (this.mediaKind === 'video') this.setActiveMedia('audio');
+    return true;
+  }
+
+  graphs() { return [this.audioGraph, this.videoGraph].filter(Boolean); }
+
+  setActiveMedia(kind) {
+    const graph = kind === 'video' ? this.videoGraph : this.audioGraph;
+    const element = kind === 'video' ? this.videoElement : this.audioElement;
+    const claim = kind === 'video' ? this.videoClaim : this.audioClaim;
+    if (!graph || !element) return false;
+    const changed = this.mediaKind !== kind || this.graph !== graph;
+    this.mediaKind = kind;
+    this.graph = graph;
+    this.element = element;
+    this.claim = claim;
+    this.watchdog = this.watchdogs[kind] && this.watchdogs[kind].watchdog;
+    this.presetName = this.presetNames[kind] || '';
+    if (changed && this.button && this.button.setGraph) {
+      this.button.setGraph(graph, { mediaKind: kind });
+    }
+    this.reclassify();
+    return changed;
+  }
+
+  selectMediaForPlayer(player) {
+    if (player && player.id === 'htmlvideoplayer') return this.setActiveMedia('video');
+    if (player && player.id === 'htmlaudioplayer') return this.setActiveMedia('audio');
+    return false;
+  }
+
+  setActivePreset(id) {
+    const preset = BUILTIN_PRESETS.find((p) => p.id === id);
+    const name = preset ? preset.name : '';
+    this.presetNames[this.mediaKind] = name;
+    this.presetName = name;
+    if (this.mediaKind === 'video') this.videoSettings.presetName = name;
+  }
+
+  _startWatchdog(kind, el, graph) {
+    this._stopWatchdog(kind);
+    const watchdog = new SilenceWatchdog({
       sample: () => ({
         currentTime: el.currentTime, paused: el.paused, muted: el.muted,
         volume: el.volume, ctxState: graph.ctx.state, peak: graph.outputPeak(),
@@ -154,20 +313,29 @@ class AudioLab {
         // Audio wins over features. The predicate that got us here means the graph is
         // emitting digital silence while the element believes it is playing, so the
         // user is staring at a moving progress bar and hearing nothing.
-        const r = this.graph.recoverByBypass();
+        const r = graph.recoverByBypass();
         if (r.ok) {
           console.warn('[AudioLab] output was silent while playing — bypassed the '
                      + 'equalizer and restored direct audio. Reload to try again.');
         } else if (r.reason !== 'already bypassed') {
           console.warn('[AudioLab] output is silent and the bypass failed:', r.reason);
         }
-        this._emit();
+        if (this.mediaKind === kind) this._emit();
       },
-      onRecover: () => { this.alarm = false; this._emit(); },
+      onRecover: () => { this.alarm = false; if (this.mediaKind === kind) this._emit(); },
     });
     // A timer is fine here: it only *observes*. DSP is never driven from JS timers —
     // native nodes run on the audio thread and keep working when the tab throttles.
-    this._wdTimer = setInterval(() => this.watchdog.tick(WATCHDOG_INTERVAL_MS), WATCHDOG_INTERVAL_MS);
+    const timer = setInterval(() => watchdog.tick(WATCHDOG_INTERVAL_MS), WATCHDOG_INTERVAL_MS);
+    this.watchdogs[kind] = { watchdog, timer };
+    if (this.mediaKind === kind) this.watchdog = watchdog;
+  }
+
+  _stopWatchdog(kind) {
+    const entry = this.watchdogs[kind];
+    if (!entry) return;
+    clearInterval(entry.timer);
+    this.watchdogs[kind] = null;
   }
 
   /** Take over loudness normalization for this user (D1). */
@@ -193,18 +361,22 @@ class AudioLab {
     if (!newUserId || newUserId === this.userId) return;
     if (this.userId) this.restoreNormalization(this.userId);
     this.takeOverNormalization(newUserId);
-    if (this.graph) this.graph.setEnabled(false); // never carry one user's curve into another's session
+    for (const graph of this.graphs()) graph.setEnabled(false);
     this.reclassify();
   }
 
-  onTrackChange() {
+  onTrackChange(player = null) {
+    this.selectMediaForPlayer(player);
     if (this.watchdog) this.watchdog.reset();
     this.reclassify();
   }
 
   destroy() {
-    if (this._wdTimer) clearInterval(this._wdTimer);
-    this._wdTimer = null;
+    this._stopWatchdog('audio');
+    this._stopWatchdog('video');
+    if (this._cancelVideoResume) this._cancelVideoResume();
+    if (this._stopVideoObserver) this._stopVideoObserver();
+    if (this.videoGraph) this.videoGraph.dispose();
     this.listeners.clear();
     // The AudioContext is deliberately NOT closed: Chromium caps a page at 6, and
     // the element's routing through it is irreversible anyway. Closing would make

@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.2 — 2026-08-30
+
+- Fixed the panel status lagging one selection behind the preset dropdown. The live
+  staging check proved that the correct DSP curve was already applied; the UI now
+  publishes the preset name before it renders the new status.
+
+## 0.2.1 — 2026-08-30
+
+- Fixed the video OSD button when Jellyfin creates its controls after playback has
+  already started. The lifecycle observer now reasserts the active video on later DOM
+  mutations and captures media events even when they race the insertion observer.
+- Added a live-incident regression test for late OSD mounting and an explicit console
+  diagnostic when the video Web Audio graph attaches successfully.
+
+## 0.2.0 — 2026-08-30
+
+- Added experimental equalizer support for locally played movies and episodes in the
+  Jellyfin 10.11 web video player.
+- Added a separate low-latency video graph whose curve and enabled state do not leak
+  into music playback; the single AudioLab button follows the active player into the
+  video OSD and returns to the music bar afterwards.
+- Captured Jellyfin's short-lived video element at `loadstart`, after its real URL and
+  CORS policy can be checked but before decoded audio starts flowing.
+- Preloaded the video limiter in its own context so the completed graph can be wired
+  synchronously without disconnecting live audio.
+- Made the limiter's channel count dynamic and added 5.1 coverage, preventing centre
+  or surround channels from being discarded before browser downmix.
+- Added Cinema, Dialogue Clarity, TV Series and Action Movie presets; clarified that
+  Night Listening is EQ only and that Dialogue Clarity cannot isolate a centre channel.
+- Refused Safari video and cross-origin video without CORS before the irreversible
+  Web Audio claim. Cast, remote players and native MPV remain explicitly unavailable.
+- Expanded classifier, lifecycle, UI/OSD, surround and responsive tests.
+
 ## 0.1.10 — 2026-08-29
 
 - Added a compact global intensity control with `min` (1×), `med` (2×) and `max`

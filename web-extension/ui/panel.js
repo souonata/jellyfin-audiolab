@@ -89,10 +89,13 @@ export class EqPanel {
    * @param {() => {state:string,text:string,canProcess:boolean}} [opts.getStatus]
    * @param {(gainsDb:number[], presetId:string|null, meta:object) => void} [opts.onChange]
    * @param {(intensity:string) => void} [opts.onIntensityChange]
+   * @param {'audio'|'video'} [opts.mediaKind]
    */
-  constructor({ graph, document: doc = document, getStatus, onChange, onIntensityChange }) {
+  constructor({ graph, document: doc = document, getStatus, onChange, onIntensityChange,
+                mediaKind = 'audio' }) {
     this.graph = graph;
     this.doc = doc;
+    this.mediaKind = mediaKind;
     this.instanceId = ++panelSequence;
     this.getStatus = getStatus || (() => ({ state: 'LOCAL_HTML_AUDIO', text: '', canProcess: true }));
     this.onChange = onChange || (() => {});
@@ -123,10 +126,24 @@ export class EqPanel {
 
     this.presetSel = d.createElement('select');
     this.presetSel.setAttribute('aria-label', 'Preset');
-    for (const p of BUILTIN_PRESETS) {
-      const o = d.createElement('option');
-      o.value = p.id; o.textContent = p.name; o.title = p.description;
-      this.presetSel.appendChild(o);
+    const groups = this.mediaKind === 'video'
+      ? [
+          ['Movies & series', BUILTIN_PRESETS.filter((p) => p.media === 'video')],
+          ['General', BUILTIN_PRESETS.filter((p) => p.media !== 'video')],
+        ]
+      : [
+          ['Music & general', BUILTIN_PRESETS.filter((p) => p.media !== 'video')],
+          ['Movies & series', BUILTIN_PRESETS.filter((p) => p.media === 'video')],
+        ];
+    for (const [label, presets] of groups) {
+      const group = d.createElement('optgroup');
+      group.label = label;
+      for (const p of presets) {
+        const o = d.createElement('option');
+        o.value = p.id; o.textContent = p.name; o.title = p.description;
+        group.appendChild(o);
+      }
+      this.presetSel.appendChild(group);
     }
     this.presetSel.addEventListener('change', () => this.applyPreset(this.presetSel.value));
 
@@ -254,8 +271,8 @@ export class EqPanel {
     this.graph.setBandGain(i, db);
     this.presetId = null;
     this.presetSel.value = '';
-    this.refresh();
     this._notify();
+    this.refresh();
   }
 
   applyPreset(id) {
@@ -269,16 +286,19 @@ export class EqPanel {
     if (this.presetSel.value !== id) this.presetSel.value = id;
     this.graph.setCurve(p.gainsDb);
     if (!this.graph.enabled && id !== 'flat') this.graph.setEnabled(true);
-    this.refresh();
     this._notify();
+    // Notify first: the application owns the human-readable preset name used by
+    // getStatus(). Refreshing before that callback left the status one selection
+    // behind even though the DSP curve and dropdown were already correct.
+    this.refresh();
   }
 
   setIntensity(intensity) {
     if (!this.graph.setIntensity || intensity === this.graph.intensity) return;
     this._remember();
     this.graph.setIntensity(intensity);
-    this.refresh();
     this._notify(true);
+    this.refresh();
   }
 
   // onChange is how anything outside this panel learns the state moved. It used to fire
@@ -287,16 +307,16 @@ export class EqPanel {
   // looked like it had not.
   setEnabled(on) {
     this.graph.setEnabled(on);
-    this.refresh();
     this._notify();
+    this.refresh();
   }
 
   reset() {
     this._remember();
     this.graph.setCurve(new Array(10).fill(0));
     this.presetId = 'flat'; this.presetSel.value = 'flat';
-    this.refresh();
     this._notify();
+    this.refresh();
   }
 
   undo() {
@@ -308,8 +328,8 @@ export class EqPanel {
     if (this.graph.setIntensity) this.graph.setIntensity(prev.intensity);
     this.presetId = prev.presetId;
     this.presetSel.value = prev.presetId || '';
-    this.refresh();
     this._notify(intensityChanged);
+    this.refresh();
   }
 
   // ── rendering ──

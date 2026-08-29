@@ -376,15 +376,16 @@ não ataque, e descartar o preset inteiro do usuário seria pior. Round-trip
 
 ## E-006 — FASE 3: classificador fail-closed e watchdog
 
-**Data:** 2026-07-19 · **Onde:** Chromium. Harness: `tests/integration.html`
-(41 asserções, todas passando). Módulos puros — testáveis sem navegador nem sessão.
+**Data:** 2026-07-19; ampliado em 2026-08-30 · **Onde:** Chromium. Harness:
+`tests/integration.html` (74 asserções, todas passando). Módulos puros — testáveis sem
+navegador nem sessão.
 
 ### Classificador — 10/10 estados sintéticos (critério 1 da Fase 3)
 
 | # | Estado | Veredito |
 |---|---|---|
 | 1 | `htmlaudioplayer`, local, direct play | `LOCAL_HTML_AUDIO` ✅ |
-| 2 | `htmlvideoplayer` | `NOT_AUDIO_ELEMENT` |
+| 2 | `htmlvideoplayer`, local, elemento capturado | `LOCAL_HTML_VIDEO` ✅ |
 | 3 | `youtubeplayer` | `NOT_AUDIO_ELEMENT` |
 | 4 | `mpvaudioplayer` (sem elemento) | `NOT_AUDIO_ELEMENT` |
 | 5 | `chromecast` (`isLocalPlayer:false`) | `REMOTE` |
@@ -397,13 +398,15 @@ não ataque, e descartar o preset inteiro do usuário seria pior. Round-trip
 Casos de borda também cobertos: snapshot nulo → `UNKNOWN` (fail closed); mpv
 mascarado de `htmlaudioplayer` mas sem elemento → recusado; `blob:` do hls.js →
 **permitido** (é same-origin por construção, então transcode no Chromium funciona);
-HLS **no Chromium** → permitido (o bug é só do WebKit); AirPlay → `REMOTE_ROUTE`;
+HLS **no Chromium** → permitido (o bug é só do WebKit); vídeo em Safari →
+`VIDEO_ON_WEBKIT`; AirPlay → `REMOTE_ROUTE`;
 `REMOTE` tem precedência sobre todo o resto.
 
 **Regra que só o código-fonte revela:** `isLocalPlayer === true` **não prova nada** —
 `registerPlayer` força esse valor para todo player que não recusa explicitamente. Só
 `=== false` é informativo (apenas chromecast e sessionPlayer o definem). Por isso o
-classificador exige `player.id === 'htmlaudioplayer'` **e** a presença real do elemento.
+classificador exige `player.id` pertencente a `{htmlaudioplayer, htmlvideoplayer}` **e**
+a presença real do elemento correspondente já capturado pelo AudioLab.
 
 **Asserção anti-mentira:** varre todos os estados e falha se qualquer um que não pode
 processar produzir um texto que afirme EQ ativo. Zero vazamentos.
@@ -1400,3 +1403,115 @@ webkit     189 assertions passed, 0 failed
 tudo — na minha máquina Windows ele pulava todas as suítes de áudio. O motor WebKit
 agora está genuinamente coberto. Isso **não** é o mesmo que Safari real no iOS, e o
 README continua dizendo isso.
+
+---
+
+## E-024 — Primeiro corte para filmes e séries (2026-08-30)
+
+### Base de integração verificada
+
+- Referência: `jellyfin-web` v10.11.11, commit `35c0793ece3adbd247eab290ae1effab851f3d37`.
+- O player HTML cria dinamicamente `video.htmlvideoplayer` dentro de `.videoPlayerContainer` e remove o elemento ao destruir a reprodução.
+- O botão do AudioLab usa o host existente `#videoOsdPage .videoOsdBottom-maincontrols .buttons` e volta à barra de música quando o vídeo é removido.
+- A captura ocorre após `loadstart`, em um `AudioContext` separado com `latencyHint: "interactive"`; o módulo do limiter é pré-carregado no primeiro gesto do usuário.
+
+### Limites de segurança do primeiro corte
+
+| Cenário | Decisão |
+|---|---|
+| Vídeo HTML local, mesma origem, Chromium/Firefox | processamento permitido |
+| Elemento ainda sem `src` | aguarda novo evento; não reivindica o elemento |
+| Mídia remota/cast | recusada |
+| Fonte cross-origin sem `crossorigin` | recusada antes de criar `MediaElementSource` |
+| Safari/WebKit | vídeo recusado por política nesta versão |
+| Player nativo/MPV | fora do escopo do grafo Web Audio |
+
+O equalizador preserva o número dinâmico de canais do fluxo. Foi removida a configuração fixa de duas saídas no `AudioWorkletNode`, que poderia eliminar o canal central e os surrounds antes do downmix do navegador. O teste offline cobre agora seis canais e confirma a propagação do canal central pelo limiter. Os presets de diálogo são apenas curvas tonais: não há isolamento do canal central nem compressão dinâmica nesta versão.
+
+### Resultados reproduzíveis
+
+- Chromium: 265 aprovações, 0 falhas.
+- Firefox: 264 aprovações, 1 divergência espectral já dispensada e registrada, sem relação com vídeo.
+- WebKit: 74 verificações de integração aprovadas; DSP e UI foram ignorados porque o runtime local não oferece `AudioContext`/`OfflineAudioContext`.
+- Bundle/plugin v0.2.0: `audiolab.js` 110,0 kB, userscript 122,0 kB, worklet 8,9 kB; compilação .NET com 0 avisos e 0 erros.
+
+### Evidência ainda pendente
+
+Não houve nesta rodada uma execução ponta a ponta contra uma instância Jellyfin real nem medição física de sincronismo A/V em hardware. Por isso, vídeo permanece explicitamente experimental e a expansão de compatibilidade depende dessa validação.
+
+---
+
+## E-025 — Primeiro vídeo real no staging e correções de integração (2026-08-30)
+
+### Ambiente e mídia
+
+- CT 204 (`jellyfin-staging`), Jellyfin 10.11, HTTPS em `staging.example:8443`.
+- Biblioteca temporária **AudioLab Video Test**, tipo séries, apontando para
+  `/media/TV Shows/<test series>`; o volume `/media` permaneceu montado somente para
+  leitura.
+- Episódio real de série reproduzido no Brave.
+
+### O que o teste 0.2.0 revelou
+
+O vídeo ficou em `readyState=4`, avançando normalmente, mesma origem e
+`crossOrigin="anonymous"`, mas o botão não apareceu. O `loadstart`/`playing` podia
+ocorrer antes de o Jellyfin criar o OSD. A correção 0.2.1 passou a capturar os eventos
+na fronteira do documento e a reafirmar idempotentemente o vídeo ativo quando mutações
+posteriores criam os controles. Um teste de regressão reproduz exatamente essa ordem.
+
+### Verificação real da 0.2.1
+
+- Bundle servido: `/AudioLab/script?v=0.2.1`.
+- Um único `video.htmlvideoplayer`, tocando, `readyState=4`.
+- Um único botão `#audiolab-eq-btn`, no host
+  `#videoOsdPage .videoOsdBottom-maincontrols .buttons`, com caixa visível de
+  aproximadamente 37 × 37 px quando o OSD estava aberto.
+- Painel abriu sobre o episódio e listou primeiro `Cinema`, `Dialogue Clarity`,
+  `TV Series`, `Action Movie` e `Night Listening (EQ only)`.
+- `TV Series` em intensidade média mostrou a curva efetiva
+  `[-4,-2,0,+1,+2,+3,+4,+3,+1,0] dB`. A troca para `Dialogue Clarity` aplicou
+  `[-8,-6,-3,-1,+2,+5,+6,+3,-1,-3] dB`; o vídeo continuou avançando e permaneceu em
+  `readyState=4`.
+
+O teste também revelou que a linha de status ficava um preset atrás: a curva e o
+`select` mudavam corretamente, mas `refresh()` rodava antes do callback que publica o
+nome. A 0.2.2 inverteu essa ordem e adicionou duas asserções de UI.
+
+### Estado do candidato 0.2.2
+
+- Matriz: Chromium **268/0**, Firefox **267/1** (a mesma waiver espectral conhecida),
+  WebKit **75/0** na integração; sem falhas novas.
+- Build .NET: 0 avisos, 0 erros.
+- DLL SHA-256: `89b5e49b009d4bceae7a948cf4dc230f519aa73fdff8eae33c5a68b1bd517d98`.
+- Bundle SHA-256 local e servido no CT 204:
+  `0c059bf314baed2e2af4e06730b8c87c82396ebf9bb1ba9597166f015dcfbf62`.
+- CT 204 ativo e carregando `AudioLab 0.2.2.0`; rollback da 0.2.1 preservado em
+  `/var/backups/audiolab-deploy/pre-0.2.2-20260830-video-status/`.
+
+### Gate final no staging e promoção
+
+Após restabelecer a conexão com o Brave, a 0.2.2 repetiu o caso real no CT 204:
+
+- console: `AudioLab 0.2.2 ready — claim path A` e
+  `video graph attached — limiter active`;
+- botão único, habilitado e dentro do host do OSD;
+- `Dialogue Clarity` alterou imediatamente dropdown, status e curva para
+  `[-4,-3,-1.5,-0.5,+1,+2.5,+3,+1.5,-0.5,-1.5] dB` em intensidade mínima;
+- no intervalo observado o vídeo avançou de 313,78 s para 316,42 s, permaneceu
+  `paused=false`, `readyState=4`, sem `warn`/`error` no console.
+
+Só então o mesmo DLL foi instalado no CT 203. Produção confirmou:
+
+- serviço ativo, `Loaded plugin: AudioLab 0.2.2.0`, bundle servido com o mesmo SHA-256
+  do staging e do build local;
+- episódio real de série em `https://production.example`, mesma origem,
+  `crossOrigin="anonymous"`;
+- grafo conectado com limiter ativo; painel no OSD; `Dialogue Clarity` atualizou
+  dropdown, status e curva na mesma interação;
+- após retomar, o vídeo avançou de 2114,04 s para 2124,58 s, `paused=false`,
+  `readyState=4`, EQ ligado e zero mensagens `warn`/`error`.
+
+Rollback da produção preservado em
+`/var/backups/audiolab-deploy/pre-0.2.2-20260830-video/AudioLab_0.1.10.0/`.
+A medição física de sincronismo A/V em hardware continua pendente; portanto, o modo
+vídeo permanece experimental mesmo após o gate funcional ponta a ponta.

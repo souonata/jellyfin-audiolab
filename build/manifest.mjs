@@ -32,7 +32,7 @@ if (!Array.isArray(manifest) || !manifest.length) {
     guid: '32f7ead3-1770-506b-9682-fb75f139b367',
     name: 'AudioLab',
     description: 'A 10-band equalizer, loudness normalization and a peak limiter for '
-      + "Jellyfin's web music player. All audio processing happens in the browser. "
+      + "Jellyfin web music, movies and series. All audio processing happens in the browser. "
       + 'Unofficial; not affiliated with or endorsed by the Jellyfin project.',
     overview: 'Equalizer for the Jellyfin web player',
     owner: 'souonata',

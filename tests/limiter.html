@@ -37,7 +37,9 @@ async function limit(makeSignal, seconds, { bypass=0, channels=1 } = {}) {
   const src = ctx.createBufferSource(); src.buffer = buf;
   const node = new AudioWorkletNode(ctx, 'audiolab-limiter', {
     processorOptions:{ lookahead: LOOKAHEAD },
-    outputChannelCount:[channels], numberOfInputs:1, numberOfOutputs:1,
+    // Omit outputChannelCount: production uses the spec's dynamic `max` mode so a
+    // 5.1/7.1 movie cannot lose centre or surround channels inside the limiter.
+    numberOfInputs:1, numberOfOutputs:1,
   });
   node.parameters.get('ceiling').value = CEILING;
   node.parameters.get('bypass').value = bypass;
@@ -168,7 +170,7 @@ head('Stereo linking — gain must be common to both channels');
   const l = buf.getChannelData(0), rr = buf.getChannelData(1);
   for (let i=0;i<N;i++){ l[i] = Math.sin(2*Math.PI*220*i/SR); rr[i] = 0.5*Math.sin(2*Math.PI*220*i/SR); }
   const src = ctx.createBufferSource(); src.buffer = buf;
-  const node = new AudioWorkletNode(ctx,'audiolab-limiter',{processorOptions:{lookahead:LOOKAHEAD}, outputChannelCount:[2]});
+  const node = new AudioWorkletNode(ctx,'audiolab-limiter',{processorOptions:{lookahead:LOOKAHEAD}});
   node.parameters.get('ceiling').value = CEILING;
   src.connect(node); node.connect(ctx.destination); src.start();
   const rend = await ctx.startRendering();
@@ -179,6 +181,22 @@ head('Stereo linking — gain must be common to both channels');
     worstRatioErr = Math.max(worstRatioErr, Math.abs(B[i]/A[i] - 0.5));
   }
   gate('L/R ratio preserved (0.5)', worstRatioErr, '<=', 1e-4);
+}
+
+// ── surround channels must survive the dynamic worklet output ───────────────
+head('Surround — dynamic channel count preserves the centre channel');
+{
+  const r = await limit((ch, channel) => {
+    if (channel === 2) ch[1000] = 0.5; // conventional 5.1 centre channel
+  }, 0.2, { bypass:1, channels:6 });
+  const centre = r.all.getChannelData(2);
+  let peak = 0, peakIndex = -1;
+  for (let i=0;i<centre.length;i++) {
+    if (Math.abs(centre[i]) > peak) { peak = Math.abs(centre[i]); peakIndex = i; }
+  }
+  gate('rendered output channel count', r.all.numberOfChannels, '===', 6);
+  gate('centre-channel impulse survives', peak, '>=', 0.499999);
+  gate('centre-channel latency remains aligned', peakIndex - 1000, '===', LOOKAHEAD-1, 'samples');
 }
 
 head(fail===0 ? `ALL ${pass} GATES PASSED` : `${fail} FAILED, ${pass} passed`);

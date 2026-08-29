@@ -1,8 +1,8 @@
 # AudioLab for Jellyfin
 
 A 10-band equalizer, loudness normalization and a peak limiter for Jellyfin's **web
-music player**. All audio processing happens in your browser; the server only delivers
-the code.
+players for music, movies and series**. All audio processing happens in your browser;
+the server only delivers the code.
 
 Unofficial. Not affiliated with or endorsed by the Jellyfin project.
 
@@ -48,6 +48,25 @@ Bands remain inside the safe ±12 dB range. If a 2× or 3× curve reaches that l
 panel says how many bands were limited, draws the delivered response and preserves the
 original base curve. Flat remains flat at every intensity.
 
+## Movies and series (experimental)
+
+AudioLab now follows Jellyfin's browser video player. When a film or episode starts,
+the same equalizer button moves into the video OSD and controls an independent,
+low-latency graph; the music curve is not carried into the soundtrack. The video graph
+is released when Jellyfin destroys its short-lived `<video>` element and its settings
+are restored for the next episode.
+
+The preset list puts **Cinema**, **Dialogue Clarity**, **TV Series**, **Action Movie**
+and **Night Listening (EQ only)** first while video is active. Dialogue Clarity shapes
+the final decoded mix around speech frequencies; it cannot isolate a centre channel.
+Night Listening is tonal shaping, not dynamic-range compression.
+
+This first video release is available for local playback in Chromium and Firefox. It
+fails closed for cast/remote playback, cross-origin streams without CORS, native MPV
+players and Safari video. Safari is deliberately refused because Jellyfin assigns the
+source after creating the element, while WebKit's HLS/Web Audio path can produce
+irrecoverable digital silence.
+
 ---
 
 ## What it actually does
@@ -65,8 +84,9 @@ as worse. Compensation is now computed the way BS.1770 hears it (K-weighting ove
 spectrum). Measured against flat: Rock −0.04 LU, Pop −0.08 LU, Bass Boost +0.16 LU.
 
 **The limiter is a real lookahead limiter**, not a clipper: min-filter → box-average →
-one-pole release, with the delay line proven at L−1 samples. Zero samples above the
-ceiling on a full-scale sweep.
+one-pole release, with the delay line proven at L−1 samples. Its dynamic channel count
+preserves stereo and 5.1/7.1 layouts until the browser performs the hardware downmix.
+Zero samples above the ceiling on a full-scale sweep.
 
 **It degrades honestly.** Casting, AirPlay, a CORS-tainted stream, HLS on Safari — the
 button greys out and says why, rather than pretending to work. And if the graph ever
@@ -80,7 +100,8 @@ and the command for each one, including the ones that proved me wrong.
 
 Being specific matters more than sounding confident:
 
-- **Real iOS Safari and real Android browsers.** Emulated mobile passes the full suite;
+- **Real iOS Safari and real Android browsers.** Safari video is refused; emulated
+  mobile passes the full suite;
   a user reported silence on a physical phone that I could not reproduce. The bypass
   above exists because of that report. If it happens to you, please open an issue.
 - **Physical Chromecast / AirPlay hardware.** The classifier's remote-device paths are
@@ -90,6 +111,8 @@ Being specific matters more than sounding confident:
 - **Jellyfin other than 10.11.x.** DOM anchors in `jellyfin-web` are a moving target.
 - **Firefox spectral purity**: one assertion fails (−59.3 dBc against a −75 limit) and
   has not been investigated.
+- **A/V sync on physical TVs/receivers.** Video uses an `interactive`-latency context
+  and adds 127 limiter samples, but it has not been measured through HDMI hardware.
 
 ## Develop
 

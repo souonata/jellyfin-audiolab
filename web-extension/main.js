@@ -14,8 +14,9 @@ import { EqButton, autoMount } from './ui/button.js';
 import { isProcessable, statusText } from './integration/classifier.js';
 import { resolveGain, Mode, DEFAULT_TARGET, AlbumGainCache } from '../dsp/loudness.js';
 import { intensitySettings } from './settings.js';
+import { watchVideoElements } from './integration/video.js';
 
-const VERSION = '0.1.10';
+const VERSION = '0.2.2';
 
 async function start() {
   // bootstrap.js already ran its early claim on import and left the instance here.
@@ -57,6 +58,15 @@ async function start() {
                + 'clipping protection and cannot be disabled:', lim.reason);
   }
 
+  // Video uses a separate low-latency context. Preload its worklet now, while the
+  // user is still browsing, because Jellyfin creates the actual <video> only inside
+  // play(). The synchronous loadstart claim can then build a complete graph without
+  // disconnecting live audio or adding avoidable A/V delay.
+  const videoPrep = lab.prepareVideo(limiterUrl);
+  if (!videoPrep.ok) {
+    console.info('[AudioLab] movie/series processing unavailable:', videoPrep.reason);
+  }
+
   // ---- loudness -------------------------------------------------------------
   const albums = new AlbumGainCache(async (albumId) => {
     const api = window.ApiClient;
@@ -66,11 +76,12 @@ async function start() {
   lab.loudness = { mode: Mode.TRACK, target: DEFAULT_TARGET, albums };
 
   lab.applyLoudnessFor = async (item) => {
+    const graph = lab.graph; // playback may switch while an album lookup is pending
     const { mode, target } = lab.loudness;
-    if (mode === Mode.OFF) { lab.graph.setNormalizationDb(0); return null; }
+    if (mode === Mode.OFF) { graph.setNormalizationDb(0); return null; }
     const albumItem = item && item.AlbumId ? await albums.get(item.AlbumId) : null;
     const r = resolveGain({ item, albumItem, mode, target });
-    lab.graph.setNormalizationDb(r.gainDb);   // ramped inside the graph
+    graph.setNormalizationDb(r.gainDb);   // ramped inside the graph
     lab.lastLoudness = r;
     return r;
   };
@@ -110,7 +121,8 @@ async function start() {
     const uid = currentUserId();
     if (uid && uid !== intensityUserId) {
       intensityUserId = uid;
-      lab.graph.setIntensity(intensitySettings.read(localStorage, uid));
+      const intensity = intensitySettings.read(localStorage, uid);
+      for (const graph of lab.graphs()) graph.setIntensity(intensity);
     }
     return uid;
   };
@@ -120,6 +132,11 @@ async function start() {
     // Cheap and idempotent once it succeeds. See wirePlaybackManager().
     wirePlaybackManager();
     syncIntensityUser();
+    const pbm = lab.deps && lab.deps.playbackManager;
+    try {
+      const player = pbm && pbm.getCurrentPlayer ? pbm.getCurrentPlayer() : null;
+      if (player) lab.selectMediaForPlayer(player);
+    } catch { /* element events remain the fallback */ }
     const state = lab.reclassify();
     return {
       state,
@@ -138,9 +155,46 @@ async function start() {
       const uid = syncIntensityUser();
       if (uid) intensitySettings.write(localStorage, uid, intensity);
     },
+    onGraphChange: (_gains, presetId) => lab.setActivePreset(presetId),
+    mediaKind: lab.mediaKind,
   });
   autoMount(button);
   lab.button = button;
+
+  // The video element is short-lived and appears only after Play. loadstart exposes
+  // its actual source/CORS policy; claim synchronously there, then move this same
+  // button from the music bar into Jellyfin's video OSD.
+  lab._stopVideoObserver = watchVideoElements({
+    onSourceReady: guard((element) => {
+      const result = lab.attachVideoElement(element);
+        if (result.ok) {
+          if (!result.existing) {
+            console.info(`[AudioLab] video graph attached — limiter ${result.limiter ? 'active' : 'fallback'}`);
+          }
+          const uid = syncIntensityUser();
+        if (uid && lab.videoGraph) {
+          lab.videoGraph.setIntensity(intensitySettings.read(localStorage, uid));
+        }
+        button.setGraph(lab.videoGraph, { mediaKind: 'video' });
+        button.refreshState();
+      } else if (!result.retry) {
+        console.info('[AudioLab] not attaching to this video:', result.reason);
+      }
+      return result;
+    }),
+    onActive: guard((element) => {
+      if (element === lab.videoElement) {
+        lab.setActiveMedia('video');
+        button.mount();
+        button.refreshState();
+      }
+    }),
+    onRemoved: guard((element) => {
+      lab.detachVideoElement(element);
+      button.mount();
+      button.refreshState();
+    }),
+  });
 
   // Keep the button honest as playback moves between local and remote players.
   //
@@ -194,13 +248,13 @@ async function start() {
       // player. Take it from the event rather than re-deriving it — during a player
       // switch getCurrentPlayer() can already point somewhere else.
       events.on(pbm, 'playbackstart', guard((ev, player) => {
-        lab.onTrackChange();
         const p = player || (pbm.getCurrentPlayer && pbm.getCurrentPlayer());
+        lab.onTrackChange(p);
         let item = null;
         try { item = p && pbm.currentItem ? pbm.currentItem(p) : null; } catch { item = null; }
         if (item) {
           Promise.resolve(lab.applyLoudnessFor(item)).catch((err) =>
-            console.warn('[AudioLab] loudness could not be applied for this track', err));
+            console.warn('[AudioLab] loudness could not be applied for this item', err));
         }
       }));
     } catch { /* ignore */ }

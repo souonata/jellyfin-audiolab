@@ -100,7 +100,9 @@ class AudioLabLimiter extends AudioWorkletProcessor {
     const L = this.L;
 
     for (let i = 0; i < frames; i++) {
-      // Link channels: one gain for all, or the stereo image shifts under limiting.
+      // Link every channel: one gain for all, or the stereo/surround image shifts
+      // under limiting. The AudioWorkletNode deliberately uses dynamic output channel
+      // count so movie centre/surround channels are never discarded before downmix.
       let peak = 0;
       for (let c = 0; c < nCh; c++) {
         const a = Math.abs(input[c][i]);

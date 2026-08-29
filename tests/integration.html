@@ -12,6 +12,7 @@
 import { classify, statusText, State, isProcessable } from '../web-extension/integration/classifier.js';
 import { SilenceWatchdog, Verdict } from '../web-extension/integration/watchdog.js';
 import { intensitySettings } from '../web-extension/settings.js';
+import { videoEligibility, watchVideoElements } from '../web-extension/integration/video.js';
 
 const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
 const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
@@ -23,7 +24,7 @@ function eq(name, actual, expected){
 }
 
 const ORIGIN = 'https://jellyfin.example';
-const base = { hasAudioElement:true, pageOrigin:ORIGIN, currentSrc:`${ORIGIN}/Audio/abc/universal?x=1`,
+const base = { hasAudioElement:true, hasVideoElement:true, pageOrigin:ORIGIN, currentSrc:`${ORIGIN}/Audio/abc/universal?x=1`,
                crossOrigin:'anonymous', mediaSource:{IsRemote:false}, isSafari:false,
                hlsPlayerActive:false, remoteRouteActive:false };
 const P = (id, extra={}) => ({ ...base, player:{id, isLocalPlayer:true}, playerInfo:{isLocalPlayer:true}, ...extra });
@@ -31,7 +32,7 @@ const P = (id, extra={}) => ({ ...base, player:{id, isLocalPlayer:true}, playerI
 // ── criterion 1: the 10 synthetic states ────────────────────────────────────
 head('Classifier — 10 synthetic player states (criterion 1)');
 eq('1  htmlaudioplayer, local, direct play', classify(P('htmlaudioplayer')).state, State.LOCAL_HTML_AUDIO);
-eq('2  htmlvideoplayer',                     classify(P('htmlvideoplayer')).state, State.NOT_AUDIO_ELEMENT);
+eq('2  htmlvideoplayer, local',              classify(P('htmlvideoplayer')).state, State.LOCAL_HTML_VIDEO);
 eq('3  youtubeplayer',                       classify(P('youtubeplayer')).state, State.NOT_AUDIO_ELEMENT);
 eq('4  mpvaudioplayer (no element)',         classify(P('mpvaudioplayer',{hasAudioElement:false})).state, State.NOT_AUDIO_ELEMENT);
 eq('5  chromecast (isLocalPlayer:false)',    classify({...base, player:{id:'chromecast',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}}).state, State.REMOTE);
@@ -45,10 +46,13 @@ head('Classifier — fail-closed & edge cases');
 eq('garbage snapshot -> UNKNOWN',            classify(null).state, State.UNKNOWN);
 eq('empty object -> LOCAL_IDLE (no player)', classify({}).state, State.LOCAL_IDLE);
 eq('mpv wrapped as htmlaudioplayer, no el',  classify(P('htmlaudioplayer',{hasAudioElement:false})).state, State.NOT_AUDIO_ELEMENT);
+eq('html video player without claimed el',   classify(P('htmlvideoplayer',{hasVideoElement:false})).state, State.NOT_AUDIO_ELEMENT);
 eq('cross-origin, no crossOrigin attr',      classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
 eq('cross-origin WITH crossOrigin attr',     classify(P('htmlaudioplayer',{currentSrc:'https://cdn.other.example/a.mp3', crossOrigin:'anonymous'})).state, State.LOCAL_HTML_AUDIO);
 eq('blob: src (hls.js on Chromium)',         classify(P('htmlaudioplayer',{currentSrc:'blob:https://jellyfin.example/9f2'})).state, State.LOCAL_HTML_AUDIO);
 eq('HLS on Chromium is FINE',                classify(P('htmlaudioplayer',{currentSrc:`${ORIGIN}/x/master.m3u8`, isSafari:false})).state, State.LOCAL_HTML_AUDIO);
+eq('video HLS on Chromium is processable',   classify(P('htmlvideoplayer',{currentSrc:'blob:https://jellyfin.example/v1'})).state, State.LOCAL_HTML_VIDEO);
+eq('video on Safari is refused before HLS',  classify(P('htmlvideoplayer',{isSafari:true})).state, State.VIDEO_ON_WEBKIT);
 eq('AirPlay route engaged',                  classify(P('htmlaudioplayer',{remoteRouteActive:true})).state, State.REMOTE_ROUTE);
 
 // playbackManager unresolved (observed on a live server: the webpack scan came up
@@ -72,6 +76,58 @@ eq('junk src resolves same-origin -> allowed', classify(P('htmlaudioplayer',{cur
 eq('protocol-relative to other host is caught', classify(P('htmlaudioplayer',{currentSrc:'//cdn.other.example/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
 eq('http downgrade to other host is caught',  classify(P('htmlaudioplayer',{currentSrc:'http://production.example:8096/a.mp3', crossOrigin:null})).state, State.CORS_TAINTED);
 eq('REMOTE wins over everything else',       classify({...base, player:{id:'chromecast',isLocalPlayer:false}, playerInfo:{isLocalPlayer:false}, mediaSource:{IsRemote:true}}).state, State.REMOTE);
+
+head('Video element eligibility and lifecycle');
+{
+  const mock = (src, crossOrigin = null) => ({
+    currentSrc: src, src, crossOrigin, remote: { state:'disconnected' },
+    getAttribute: () => src,
+  });
+  eq('same-origin video is eligible',
+     videoEligibility(mock(`${ORIGIN}/Videos/1/stream`), { pageOrigin:ORIGIN, isSafari:false }).ok, true);
+  eq('cross-origin video without CORS is refused',
+     videoEligibility(mock('https://cdn.other.example/movie.mkv'), { pageOrigin:ORIGIN, isSafari:false }).ok, false);
+  eq('cross-origin video with CORS is eligible',
+     videoEligibility(mock('https://cdn.other.example/movie.mkv', 'anonymous'), { pageOrigin:ORIGIN, isSafari:false }).ok, true);
+  eq('Safari video is refused before claiming',
+     videoEligibility(mock(`${ORIGIN}/Videos/1/stream`), { pageOrigin:ORIGIN, isSafari:true }).ok, false);
+  eq('missing source asks for a later retry',
+     videoEligibility(mock(''), { pageOrigin:ORIGIN, isSafari:false }).retry, true);
+
+  let ready = 0, active = 0, removed = 0;
+  const stop = watchVideoElements({
+    onSourceReady: () => { ready++; return { ok:true }; },
+    onActive: () => { active++; },
+    onRemoved: () => { removed++; },
+  });
+  const video = document.createElement('video');
+  video.className = 'htmlvideoplayer';
+  video.src = `${location.origin}/test-video.mp4`;
+  document.body.appendChild(video);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  video.dispatchEvent(new Event('loadstart'));
+  video.dispatchEvent(new Event('playing'));
+  const firstReady = ready;
+  const firstActive = active;
+
+  // Jellyfin creates the OSD after playback has already started. A later DOM
+  // mutation must reassert the active video so the AudioLab button can mount.
+  Object.defineProperty(video, 'paused', { configurable:true, value:false });
+  Object.defineProperty(video, 'readyState', { configurable:true, value:4 });
+  const lateOsd = document.createElement('div');
+  document.body.appendChild(lateOsd);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const lateActive = active;
+  video.remove();
+  lateOsd.remove();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const finalRemoved = removed;
+  stop();
+  eq('observer claims one inserted video', firstReady, 1);
+  eq('observer reports active video', firstActive, 1);
+  eq('observer reasserts active video after late OSD mutation', lateActive, 2);
+  eq('observer reports removed video', finalRemoved, 1);
+}
 
 head('Status text never claims "on" for an unprocessable state');
 {

@@ -8,7 +8,7 @@ WEB="${AUDIOLAB_WEB:-/usr/share/jellyfin/web}"
 # executing the previous build from cache, past a hard refresh. That happened: a fix
 # was deployed, verified on the server, and the user's browser kept running the old
 # bootstrap.js. Bump this with every change to shipped JS.
-VERSION="${AUDIOLAB_VERSION:-0.1.10}"
+VERSION="${AUDIOLAB_VERSION:-0.2.2}"
 SRCDIR=$(cd "$(dirname "$0")/.." && pwd)
 DEST="$WEB/audiolab/$VERSION"
 BACKUP="/var/backups/audiolab"

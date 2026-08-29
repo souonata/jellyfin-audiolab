@@ -32,6 +32,10 @@ comparison stops meaning anything.
 | **Acoustic** | +1.5 | +1.5 | +1 | 0 | -0.5 | +0.5 | +1.5 | +2 | +2 | +1.5 | -4.0 | 1.4 |
 | **Vocal** | -3 | -2 | -1 | +0.5 | +1.5 | +2.5 | +3 | +2 | +0.5 | 0 | -5.5 | 3.1 |
 | **Podcast / Spoken Word** | -6 | -4 | -2 | 0 | +1.5 | +3 | +3 | +2 | 0 | -1 | -5.6 | 6.1 |
+| **Cinema** | +1.5 | +1.5 | +0.5 | 0 | -0.5 | 0 | +1 | +1.5 | +0.5 | 0 | -3.5 | 1.3 |
+| **Dialogue Clarity** | -4 | -3 | -1.5 | -0.5 | +1 | +2.5 | +3 | +1.5 | -0.5 | -1.5 | -5.3 | 4.0 |
+| **TV Series** | -2 | -1 | 0 | +0.5 | +1 | +1.5 | +2 | +1.5 | +0.5 | 0 | -4.0 | 2.1 |
+| **Action Movie** | +3 | +2.5 | +1 | -0.5 | -1 | 0 | +1 | +1.5 | +1 | +0.5 | -5.4 | 2.9 |
 | **Bass Boost** ⚠️ | +6 | +5 | +3.5 | +1.5 | 0 | 0 | 0 | 0 | 0 | 0 | -10.3 | 5.8 |
 | **Deep Bass** ⚠️ | +9 | +6.5 | +3 | +0.5 | 0 | 0 | 0 | 0 | 0 | +0.5 | -13.3 | 9.1 |
 | **Reduced Bass** | -6 | -5 | -3 | -1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 5.8 |
@@ -42,7 +46,7 @@ comparison stops meaning anything.
 | **Loudness** ⚠️ | +6 | +4.5 | +2 | 0 | -1 | -1 | 0 | +1.5 | +3 | +4 | -9.4 | 5.9 |
 | **Small Speakers** | -6 | -2 | +2 | +3 | +1 | 0 | +0.5 | +1.5 | +1.5 | 0 | -4.8 | 6.8 |
 | **Headphones** | +3 | +2.5 | +1 | -0.5 | -1 | 0 | +1 | +1.5 | +1 | +0.5 | -5.4 | 2.9 |
-| **Night Listening** | -6 | -5 | -2 | 0 | +1 | +2 | +2 | +1 | -1 | -3 | -4.0 | 5.7 |
+| **Night Listening (EQ only)** | -6 | -5 | -2 | 0 | +1 | +2 | +2 | +1 | -1 | -3 | -4.0 | 5.7 |
 | **Car** | -2 | +1 | +2.5 | +1 | -1 | 0 | +1.5 | +2.5 | +2 | +1 | -4.5 | 2.9 |
 | **Custom** | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.0 |
 
@@ -138,6 +142,30 @@ Maximum intelligibility: strong rumble removal, midrange lift, softened sibilanc
 
 Peak response **4.6 dB** at 1882 Hz ⇒ preamp **-5.6 dB**.
 
+### Cinema
+
+A restrained cinema curve: a little impact and presence without changing the intent of a well-mixed soundtrack.
+
+Peak response **2.5 dB** at 56 Hz ⇒ preamp **-3.5 dB**.
+
+### Dialogue Clarity
+
+Reduces rumble and low-mid masking, then lifts speech presence. It shapes the final mix; it does not isolate the centre channel.
+
+Peak response **4.3 dB** at 1895 Hz ⇒ preamp **-5.3 dB**.
+
+### TV Series
+
+Gentle speech focus for episodic television, with less bass reduction than Dialogue Clarity.
+
+Peak response **3.0 dB** at 1973 Hz ⇒ preamp **-4.0 dB**.
+
+### Action Movie
+
+Adds controlled low-end impact and effects detail while keeping the midrange from becoming crowded.
+
+Peak response **4.4 dB** at 54 Hz ⇒ preamp **-5.4 dB**.
+
 ### Bass Boost
 
 Moderate, musical low-end lift that stops before the low mids get muddy.
@@ -198,9 +226,9 @@ A mild bass lift and gentle presence, approximating the tilt most listeners pref
 
 Peak response **4.4 dB** at 54 Hz ⇒ preamp **-5.4 dB**.
 
-### Night Listening
+### Night Listening (EQ only)
 
-Pulls back both extremes so quiet playback disturbs less, while keeping voices intelligible. Pair with the Night loudness target for the full effect.
+Pulls back bass and treble while keeping voices intelligible. This is tonal shaping only, not dynamic-range compression.
 
 Peak response **3.0 dB** at 1097 Hz ⇒ preamp **-4.0 dB**.
 

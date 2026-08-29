@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.AudioLab;
 
 /// <summary>
 /// AudioLab — a 10-band equalizer, loudness normalization and a peak limiter for
-/// Jellyfin's web music player.
+/// Jellyfin's web players for music, movies and series.
 ///
 /// The DSP and the interface are JavaScript running in the browser; they have to be,
 /// because the audio is decoded there. This plugin exists only to deliver that code:
@@ -34,7 +34,7 @@ public class AudioLabPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override Guid Id => Guid.Parse("32f7ead3-1770-506b-9682-fb75f139b367");
 
     public override string Description =>
-        "10-band equalizer, loudness normalization and a peak limiter for web music playback.";
+        "Browser-side equalizer, loudness normalization and a peak limiter for web music, movies and series.";
 
     /// <summary>
     /// The tag injected into index.html.

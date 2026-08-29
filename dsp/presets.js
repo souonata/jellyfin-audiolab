@@ -18,7 +18,7 @@ import { autoHeadroom, buildBands, CENTER_FREQUENCIES, clampGainDb } from './ban
 
 export const SCHEMA_VERSION = 1;
 
-/** @typedef {{id:string,name:string,description:string,gainsDb:number[],strong?:boolean}} Preset */
+/** @typedef {{id:string,name:string,description:string,gainsDb:number[],strong?:boolean,media?:'video'}} Preset */
 
 /** @type {Preset[]} */
 export const BUILTIN_PRESETS = [
@@ -71,6 +71,26 @@ export const BUILTIN_PRESETS = [
   { id: 'spoken-word', name: 'Podcast / Spoken Word', description: 'Maximum intelligibility: strong rumble removal, midrange lift, softened sibilance.',
     gainsDb: [-6, -4, -2, 0, 1.5, 3, 3, 2, 0, -1] },
 
+  // Movie and series curves deliberately stay conservative. The browser receives the
+  // final decoded mix, not separate centre/effects channels, so "dialogue enhancement"
+  // can only shape the frequency region where speech carries intelligibility; it must
+  // never pretend to isolate a centre channel that is no longer available.
+  { id: 'cinema', name: 'Cinema', media: 'video',
+    description: 'A restrained cinema curve: a little impact and presence without changing the intent of a well-mixed soundtrack.',
+    gainsDb: [1.5, 1.5, 0.5, 0, -0.5, 0, 1, 1.5, 0.5, 0] },
+
+  { id: 'dialogue-clarity', name: 'Dialogue Clarity', media: 'video',
+    description: 'Reduces rumble and low-mid masking, then lifts speech presence. It shapes the final mix; it does not isolate the centre channel.',
+    gainsDb: [-4, -3, -1.5, -0.5, 1, 2.5, 3, 1.5, -0.5, -1.5] },
+
+  { id: 'tv-series', name: 'TV Series', media: 'video',
+    description: 'Gentle speech focus for episodic television, with less bass reduction than Dialogue Clarity.',
+    gainsDb: [-2, -1, 0, 0.5, 1, 1.5, 2, 1.5, 0.5, 0] },
+
+  { id: 'action-movie', name: 'Action Movie', media: 'video',
+    description: 'Adds controlled low-end impact and effects detail while keeping the midrange from becoming crowded.',
+    gainsDb: [3, 2.5, 1, -0.5, -1, 0, 1, 1.5, 1, 0.5] },
+
   { id: 'bass-boost', name: 'Bass Boost', description: 'Moderate, musical low-end lift that stops before the low mids get muddy.',
     gainsDb: [6, 5, 3.5, 1.5, 0, 0, 0, 0, 0, 0], strong: true },
 
@@ -101,7 +121,8 @@ export const BUILTIN_PRESETS = [
   { id: 'headphones', name: 'Headphones', description: 'A mild bass lift and gentle presence, approximating the tilt most listeners prefer over a flat headphone response.',
     gainsDb: [3, 2.5, 1, -0.5, -1, 0, 1, 1.5, 1, 0.5] },
 
-  { id: 'night', name: 'Night Listening', description: 'Pulls back both extremes so quiet playback disturbs less, while keeping voices intelligible. Pair with the Night loudness target for the full effect.',
+  { id: 'night', name: 'Night Listening (EQ only)', media: 'video',
+    description: 'Pulls back bass and treble while keeping voices intelligible. This is tonal shaping only, not dynamic-range compression.',
     gainsDb: [-6, -5, -2, 0, 1, 2, 2, 1, -1, -3] },
 
   { id: 'car', name: 'Car', description: 'Compensates road noise, which masks low mids and presence, and cuts the boom cabins add.',
