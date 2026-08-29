@@ -1,6 +1,6 @@
 {
   "name": "jellyfin-audiolab",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "10-band equalizer, loudness normalization and peak limiter for Jellyfin web music playback (unofficial)",
   "directories": {
     "doc": "docs",
@@ -13,7 +13,7 @@
     "test:e2e": "node tests/e2e-playback.mjs",
     "test:e2e:audiolab": "node tests/e2e-playback.mjs --expect-audiolab",
     "build": "node build/bundle.mjs",
-    "build:plugin": "node build/bundle.mjs && cp dist/audiolab.js plugin/Jellyfin.Plugin.AudioLab/Resources/audiolab.js && dotnet build plugin/Jellyfin.Plugin.AudioLab -c Release",
+    "build:plugin": "node build/bundle.mjs && node build/stage-plugin.mjs && dotnet build plugin/Jellyfin.Plugin.AudioLab -c Release",
     "test:e2e:bundle": "node tests/e2e-playback.mjs --expect-audiolab --bundle dist/audiolab.js"
   },
   "license": "MIT",

@@ -90,6 +90,17 @@ head('Structure');
   ok_('status is a live region', panel.status.getAttribute('aria-live')==='polite');
   ok_('curve has an accessible label', !!panel.canvas.getAttribute('aria-label'));
   ok_('sliders carry Jellyfin focusable class', [...sliders].every(s=>s.classList.contains('focusable')));
+  const intensityRadios = panel.el.querySelectorAll('.audiolab-intensity input[type=radio]');
+  eq('three compact intensity radios', intensityRadios.length, 3);
+  eq('visible intensity labels are only min/med/max',
+     [...panel.el.querySelectorAll('.audiolab-intensity label')].map(l=>l.textContent).join(','),
+     'min,med,max');
+  eq('intensity group has an accessible name',
+     panel.intensityFieldset.querySelector('legend').textContent, 'Intensity');
+  eq('min is selected by default', panel.intensityRadios.get('min').checked, true);
+  ok_('intensity labels keep 40 px touch targets',
+      [...panel.intensityFieldset.querySelectorAll('label')]
+        .every(label=>label.getBoundingClientRect().height >= 40));
 }
 
 // ── the P1-10 requirement: vertical stacking ────────────────────────────────
@@ -122,6 +133,8 @@ head('Mobile layout (360 px)');
   const s0 = el.querySelector('input[type=range]');
   ok_('slider still usable width', s0.getBoundingClientRect().width >= 80,
       `${Math.round(s0.getBoundingClientRect().width)} px`);
+  ok_('intensity radios remain visible on phone',
+      [...narrow.intensityRadios.values()].every(r=>r.getBoundingClientRect().width > 0));
 }
 
 // ── behaviour ───────────────────────────────────────────────────────────────
@@ -132,23 +145,56 @@ head('Behaviour');
   ok_('preset turns EQ on', graph.enabled===true);
   eq('preset select reflects choice', panel.presetSel.value, 'rock');
 
+  panel.setIntensity('med');
+  eq('med doubles the preset audibly', graph.requestedDb[1], 6);
+  eq('med preserves the canonical preset', graph.baseRequestedDb[1], 3);
+  eq('med radio reflects the selection', panel.intensityRadios.get('med').checked, true);
+
+  panel.undo();
+  eq('undo restores intensity as well as curve', graph.intensity, 'min');
+  eq('undo restores min preset value', graph.requestedDb[1], 3);
+
+  panel.setIntensity('max');
+  eq('max triples from base', graph.requestedDb[1], 9);
+  panel.setIntensity('med');
+  eq('max -> med does not accumulate', graph.requestedDb[1], 6);
+  panel.setIntensity('max');
+  eq('med -> max is still exactly 3x', graph.requestedDb[1], 9);
+
   panel.setBand(0, 9);
   eq('manual edit changes the band', graph.requestedDb[0], 9);
+  eq('manual edit at max inverse-scales the base', graph.baseRequestedDb[0], 3);
   eq('manual edit clears preset label', panel.presetId, null);
 
   panel.undo();
-  eq('undo restores previous curve', graph.requestedDb[0], 2);
+  eq('undo restores previous audible curve', graph.requestedDb[0], 6);
+  eq('undo restores the canonical preset', graph.baseRequestedDb[0], 2);
+  eq('undo restores preset label', panel.presetId, 'rock');
+
+  panel.setIntensity('min');
+  eq('manual/preset base is exact again at min', graph.requestedDb[0], 2);
+  panel.setIntensity('max');
+  eq('returning to max is reversible', graph.requestedDb[0], 6);
 
   panel.reset();
   ok_('reset flattens', graph.requestedDb.every(v=>v===0));
+  eq('reset preserves selected intensity', graph.intensity, 'max');
 
   panel.setEnabled(false);
   ok_('disabled greys sliders', [...panel.el.querySelectorAll('input')].every(s=>s.disabled));
   panel.setEnabled(true);
 
-  // headroom must be surfaced, not silent
+  // Headroom and safe limiting must be surfaced, not silent.
   panel.applyPreset('deep-bass');
+  eq('max intensity clamps the +9 dB base honestly', graph.requestedDb[0], 12);
+  eq('clamp never destroys the +9 dB base', graph.baseRequestedDb[0], 9);
+  eq('slider shows the clamped value', Number(panel.sliders[0].value), 12);
+  eq('readout shows the clamped value', panel.readouts[0].textContent, '+12.0 dB');
+  ok_('intensity clamp raises an explicit warning',
+      panel.warn.hidden===false && /±12 dB band limit/.test(panel.warn.textContent), panel.warn.textContent);
   ok_('auto headroom is displayed', /-\d/.test(panel.preampOut.textContent), panel.preampOut.textContent);
+  panel.setIntensity('min');
+  eq('leaving max restores unclamped deep-bass base', graph.requestedDb[0], 9);
 
   // honesty: an unreachable curve must be admitted
   panel.setEnabled(true);

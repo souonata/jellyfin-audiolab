@@ -290,6 +290,10 @@ async function main() {
           w: r.width, h: r.height, scrollW: d.scrollWidth, clientW: d.clientWidth,
           right: r.right, viewportW: innerWidth,
           sliders: d.querySelectorAll('input[type="range"]').length,
+          intensityRadios: d.querySelectorAll('.audiolab-intensity input[type="radio"]').length,
+          intensityLabels: [...d.querySelectorAll('.audiolab-intensity label')]
+            .map((label) => label.textContent.trim()).join(','),
+          selectedIntensity: d.querySelector('.audiolab-intensity input:checked')?.value || '',
         };
       });
       check(!!panel, 'panel opens');
@@ -300,6 +304,10 @@ async function main() {
         check(panel.right <= panel.viewportW + 1, 'panel is inside the viewport',
               `right=${panel.right.toFixed(0)} viewport=${panel.viewportW}`);
         check(panel.sliders === 10, 'all ten band sliders are present', `${panel.sliders}`);
+        check(panel.intensityRadios === 3, 'all three intensity radios are present', `${panel.intensityRadios}`);
+        check(panel.intensityLabels === 'min,med,max', 'intensity labels are compact', panel.intensityLabels);
+        check(['min','med','max'].includes(panel.selectedIntensity),
+              'exactly one valid intensity is selected', panel.selectedIntensity);
 
         // On/off must be VISIBLE on the icon. The state class was toggled correctly for
         // weeks while nothing styled it, so the button looked identical either way —

@@ -19,6 +19,7 @@
  */
 
 import { CENTER_FREQUENCIES, GAIN_MIN_DB, GAIN_MAX_DB } from '../../dsp/bands.js';
+import { INTENSITIES } from '../../dsp/intensity.js';
 import { BUILTIN_PRESETS } from '../../dsp/presets.js';
 
 const FREQ_LABEL = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
@@ -38,19 +39,25 @@ const CSS = `
 .audiolab-slider{flex:1 1 auto;min-width:6em;margin:0;height:max(2.4em,36px);accent-color:var(--al-accent,currentColor);touch-action:none}
 .audiolab-val{flex:0 0 3.6em;font-size:.8em;text-align:right;font-variant-numeric:tabular-nums;opacity:.85}
 .audiolab-head{display:flex;align-items:center;gap:.8em;flex-wrap:wrap;margin-bottom:.8em}
+.audiolab-intensity{display:inline-flex;align-items:center;gap:.15em;border:0;margin:0;padding:0;min-width:0}
+.audiolab-intensity label{display:inline-flex;align-items:center;min-height:max(2.5em,40px);box-sizing:border-box;padding:0 .35em;border-radius:.25em;font-size:.78em;cursor:pointer}
+.audiolab-intensity label:hover{background:rgba(128,128,128,.18)}
+.audiolab-intensity input{width:1em;height:1em;margin:0 .25em 0 0;accent-color:var(--al-accent,currentColor)}
+.audiolab-sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
 .audiolab-status{font-size:.8em;opacity:.7;flex:1 1 100%;margin-top:.2em}
 .audiolab-warn{font-size:.78em;opacity:.9;margin-top:.5em;padding:.5em .7em;border-left:3px solid var(--al-accent,currentColor);background:rgba(128,128,128,.12)}
 .audiolab-canvas{width:100%;height:7em;display:block;margin:.6em 0}
 .audiolab-foot{display:flex;gap:.6em;flex-wrap:wrap;align-items:center;margin-top:.6em;font-size:.85em}
 .audiolab-panel select,.audiolab-panel button{font:inherit;font-size:.85em;color:inherit;background:rgba(128,128,128,.18);border:1px solid rgba(128,128,128,.35);border-radius:.25em;padding:.3em .6em}
 .audiolab-panel button:hover,.audiolab-panel select:hover{background:rgba(128,128,128,.3)}
-.audiolab-slider:focus-visible,.audiolab-panel button:focus-visible,.audiolab-panel select:focus-visible{outline:2px solid var(--al-accent,currentColor);outline-offset:2px}
+.audiolab-slider:focus-visible,.audiolab-intensity input:focus-visible,.audiolab-panel button:focus-visible,.audiolab-panel select:focus-visible{outline:2px solid var(--al-accent,currentColor);outline-offset:2px}
 @container (max-width:34em){.audiolab-name{display:none}.audiolab-freq{flex-basis:4.2em}}
 @media (max-width:34em){.audiolab-name{display:none}.audiolab-freq{flex-basis:4.2em}}
 @media (prefers-reduced-motion:reduce){.audiolab-panel *{transition:none!important}}
 `;
 
 let stylesInjected = false;
+let panelSequence = 0;
 function injectStyles(doc) {
   if (stylesInjected || doc.getElementById('audiolab-styles')) return;
   const s = doc.createElement('style');
@@ -80,13 +87,16 @@ export class EqPanel {
    * @param {import('../../dsp/graph.js').EqGraph} opts.graph
    * @param {Document} [opts.document]
    * @param {() => {state:string,text:string,canProcess:boolean}} [opts.getStatus]
-   * @param {(gainsDb:number[], presetId:string|null) => void} [opts.onChange]
+   * @param {(gainsDb:number[], presetId:string|null, meta:object) => void} [opts.onChange]
+   * @param {(intensity:string) => void} [opts.onIntensityChange]
    */
-  constructor({ graph, document: doc = document, getStatus, onChange }) {
+  constructor({ graph, document: doc = document, getStatus, onChange, onIntensityChange }) {
     this.graph = graph;
     this.doc = doc;
+    this.instanceId = ++panelSequence;
     this.getStatus = getStatus || (() => ({ state: 'LOCAL_HTML_AUDIO', text: '', canProcess: true }));
     this.onChange = onChange || (() => {});
+    this.onIntensityChange = onIntensityChange || (() => {});
     this.presetId = 'flat';
     this._undo = null;
     injectStyles(doc);
@@ -120,12 +130,34 @@ export class EqPanel {
     }
     this.presetSel.addEventListener('change', () => this.applyPreset(this.presetSel.value));
 
+    this.intensityFieldset = d.createElement('fieldset');
+    this.intensityFieldset.className = 'audiolab-intensity';
+    const intensityLegend = d.createElement('legend');
+    intensityLegend.className = 'audiolab-sr-only';
+    intensityLegend.textContent = 'Intensity';
+    this.intensityFieldset.appendChild(intensityLegend);
+    this.intensityRadios = new Map();
+    for (const entry of INTENSITIES) {
+      const label = d.createElement('label');
+      const radio = d.createElement('input');
+      radio.type = 'radio';
+      radio.name = `audiolab-intensity-${this.instanceId}`;
+      radio.value = entry.id;
+      radio.setAttribute('aria-label', entry.id);
+      radio.addEventListener('change', () => {
+        if (radio.checked) this.setIntensity(entry.id);
+      });
+      label.append(radio, d.createTextNode(entry.id));
+      this.intensityFieldset.appendChild(label);
+      this.intensityRadios.set(entry.id, radio);
+    }
+
     this.status = d.createElement('div');
     this.status.className = 'audiolab-status';
     this.status.setAttribute('role', 'status');
     this.status.setAttribute('aria-live', 'polite');
 
-    head.append(this.toggle, this.presetSel, this.status);
+    head.append(this.toggle, this.presetSel, this.intensityFieldset, this.status);
 
     // ── response curve ──
     this.canvas = d.createElement('canvas');
@@ -156,7 +188,7 @@ export class EqPanel {
 
       const s = d.createElement('input');
       s.type = 'range'; s.className = 'audiolab-slider focusable';
-      s.id = `audiolab-band-${i}`;
+      s.id = `audiolab-${this.instanceId}-band-${i}`;
       s.min = String(GAIN_MIN_DB); s.max = String(GAIN_MAX_DB);
       s.step = '0.5'; s.value = '0';
       s.setAttribute('aria-label', `${FREQ_LABEL(CENTER_FREQUENCIES[i])}, ${b.label}`);
@@ -198,7 +230,24 @@ export class EqPanel {
   }
 
   // ── actions ──
-  _remember() { this._undo = this.graph.requestedDb.slice(); this.undoBtn.disabled = false; }
+  _snapshot() {
+    return {
+      baseDb: (this.graph.baseRequestedDb || this.graph.requestedDb).slice(),
+      intensity: this.graph.intensity || 'min',
+      presetId: this.presetId,
+    };
+  }
+
+  _remember() { this._undo = this._snapshot(); this.undoBtn.disabled = false; }
+
+  _notify(intensityChanged = false) {
+    const meta = {
+      baseGainsDb: (this.graph.baseRequestedDb || this.graph.requestedDb).slice(),
+      intensity: this.graph.intensity || 'min',
+    };
+    this.onChange(this.graph.requestedDb.slice(), this.presetId, meta);
+    if (intensityChanged) this.onIntensityChange(meta.intensity);
+  }
 
   setBand(i, db) {
     this._remember();
@@ -206,7 +255,7 @@ export class EqPanel {
     this.presetId = null;
     this.presetSel.value = '';
     this.refresh();
-    this.onChange(this.graph.requestedDb.slice(), null);
+    this._notify();
   }
 
   applyPreset(id) {
@@ -221,7 +270,15 @@ export class EqPanel {
     this.graph.setCurve(p.gainsDb);
     if (!this.graph.enabled && id !== 'flat') this.graph.setEnabled(true);
     this.refresh();
-    this.onChange(p.gainsDb.slice(), id);
+    this._notify();
+  }
+
+  setIntensity(intensity) {
+    if (!this.graph.setIntensity || intensity === this.graph.intensity) return;
+    this._remember();
+    this.graph.setIntensity(intensity);
+    this.refresh();
+    this._notify(true);
   }
 
   // onChange is how anything outside this panel learns the state moved. It used to fire
@@ -231,7 +288,7 @@ export class EqPanel {
   setEnabled(on) {
     this.graph.setEnabled(on);
     this.refresh();
-    this.onChange(this.graph.requestedDb.slice(), this.presetId);
+    this._notify();
   }
 
   reset() {
@@ -239,16 +296,20 @@ export class EqPanel {
     this.graph.setCurve(new Array(10).fill(0));
     this.presetId = 'flat'; this.presetSel.value = 'flat';
     this.refresh();
-    this.onChange(this.graph.requestedDb.slice(), 'flat');
+    this._notify();
   }
 
   undo() {
     if (!this._undo) return;
     const prev = this._undo;
     this._undo = null; this.undoBtn.disabled = true;
-    this.graph.setCurve(prev);
+    const intensityChanged = prev.intensity !== (this.graph.intensity || 'min');
+    this.graph.setCurve(prev.baseDb);
+    if (this.graph.setIntensity) this.graph.setIntensity(prev.intensity);
+    this.presetId = prev.presetId;
+    this.presetSel.value = prev.presetId || '';
     this.refresh();
-    this.onChange(this.graph.requestedDb.slice(), this.presetId);
+    this._notify(intensityChanged);
   }
 
   // ── rendering ──
@@ -257,6 +318,11 @@ export class EqPanel {
     const on = g.enabled;
     this.toggle.textContent = on ? 'EQ On' : 'EQ Off';
     this.toggle.setAttribute('aria-pressed', String(on));
+
+    for (const [id, radio] of this.intensityRadios) {
+      radio.checked = id === (g.intensity || 'min');
+      radio.disabled = !on;
+    }
 
     g.requestedDb.forEach((v, i) => {
       this.sliders[i].value = String(v);
@@ -280,15 +346,25 @@ export class EqPanel {
 
     // Honesty: when the requested curve cannot be realised, say so rather than
     // letting the numbers imply something the audio does not do.
+    const warnings = [];
+    const intensity = g.intensityInfo ? g.intensityInfo() : { id: 'min', clampedIndices: [] };
+    if (on && intensity.clampedIndices.length) {
+      const count = intensity.clampedIndices.length;
+      warnings.push(
+        `${intensity.id} intensity reaches the ±12 dB band limit on ${count} `
+        + `band${count === 1 ? '' : 's'}. Readouts and graph show the limited result; `
+        + `the base curve is preserved.`
+      );
+    }
     const fid = g.fidelity ? g.fidelity() : { residualDb: 0, exact: true };
     if (on && fid.residualDb > 0.25) {
-      this.warn.hidden = false;
-      this.warn.textContent =
+      warnings.push(
         `This curve is beyond what ten octave bands can reproduce — the closest match `
-        + `differs by up to ${fid.residualDb.toFixed(1)} dB. The graph shows what you will actually hear.`;
-    } else {
-      this.warn.hidden = true;
+        + `differs by up to ${fid.residualDb.toFixed(1)} dB. The graph shows what you will actually hear.`
+      );
     }
+    this.warn.hidden = warnings.length === 0;
+    this.warn.textContent = warnings.join(' ');
 
     this.drawCurve();
   }

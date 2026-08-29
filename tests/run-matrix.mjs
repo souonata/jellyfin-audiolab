@@ -55,6 +55,7 @@ await new Promise((resolve, reject) => {
 const BASE = process.env.AUDIOLAB_BASE || `http://127.0.0.1:${server.address().port}`;
 const SUITES = [
   ['measure', '/tests/measure.html'],
+  ['intensity', '/tests/intensity.html'],
   ['dsp-quality', '/tests/dsp-quality.html'],
   ['integration', '/tests/integration.html'],
   ['loudness', '/tests/loudness.html'],

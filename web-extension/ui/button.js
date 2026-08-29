@@ -27,11 +27,13 @@ export class EqButton {
    * @param {import('../../dsp/graph.js').EqGraph} opts.graph
    * @param {() => {state:string,text:string,canProcess:boolean}} opts.getStatus
    * @param {Document} [opts.document]
+   * @param {(intensity:string) => void} [opts.onIntensityChange]
    */
-  constructor({ graph, getStatus, document: doc = document }) {
+  constructor({ graph, getStatus, document: doc = document, onIntensityChange }) {
     this.graph = graph;
     this.getStatus = getStatus;
     this.doc = doc;
+    this.onIntensityChange = onIntensityChange || (() => {});
     this.panel = null;
     this.dialog = null;
   }
@@ -138,6 +140,7 @@ export class EqButton {
       // Without this the panel changes the audio and the icon keeps showing the old
       // state: nothing else connects the two.
       onChange: () => this.refreshState(),
+      onIntensityChange: (intensity) => this.onIntensityChange(intensity),
     });
     this.panel.mount(dlg);
     doc.body.appendChild(dlg);

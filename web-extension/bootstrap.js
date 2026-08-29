@@ -24,7 +24,7 @@ import {
   onFirstGesture, PATH_B_LIMITATIONS, selfTestWebAudio,
 } from './integration/claim.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.10';
 const WATCHDOG_INTERVAL_MS = 500;
 
 /**

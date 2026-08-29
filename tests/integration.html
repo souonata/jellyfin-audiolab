@@ -11,6 +11,7 @@
 <script type="module">
 import { classify, statusText, State, isProcessable } from '../web-extension/integration/classifier.js';
 import { SilenceWatchdog, Verdict } from '../web-extension/integration/watchdog.js';
+import { intensitySettings } from '../web-extension/settings.js';
 
 const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
 const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
@@ -224,6 +225,24 @@ head('Normalization takeover — restore must be exact (P1-11)');
   // Case 7: deep-link fallback — find user ids from storage alone.
   s = mem(); s.setItem(KEY, 'Off'); s.setItem('other-user-selectAudioNormalization', 'TrackGain');
   eq('findUserIds discovers both users', normalization.findUserIds(s).length, 2);
+}
+
+// ── intensity persistence ───────────────────────────────────────────────────
+head('Intensity persistence — per-user and backward compatible');
+{
+  const data = new Map();
+  const storage = {
+    getItem: (key) => data.has(key) ? data.get(key) : null,
+    setItem: (key, value) => data.set(key, String(value)),
+  };
+  const USER_A = 'user-a', USER_B = 'user-b';
+  eq('old data with no intensity key means min', intensitySettings.read(storage, USER_A), 'min');
+  eq('missing user id also means min', intensitySettings.read(storage, null), 'min');
+  eq('writing med succeeds', intensitySettings.write(storage, USER_A, 'med'), true);
+  eq('med restores for the same user', intensitySettings.read(storage, USER_A), 'med');
+  eq('second user remains on min', intensitySettings.read(storage, USER_B), 'min');
+  data.set(intensitySettings.key(USER_B), 'corrupt');
+  eq('corrupt value fails safely to min', intensitySettings.read(storage, USER_B), 'min');
 }
 
 head(fail === 0 ? `ALL ${pass} ASSERTIONS PASSED` : `${fail} FAILED, ${pass} passed`);

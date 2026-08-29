@@ -16,6 +16,7 @@
 
 import { buildBands, chainCoeffs, autoHeadroom, loudnessDeltaDb, clampGainDb, GAIN_MIN_DB, GAIN_MAX_DB } from './bands.js';
 import { chainResponseDb, logFreqs } from './coeffs.js';
+import { applyIntensity, baseGainFromEffective, DEFAULT_INTENSITY, normalizeIntensity } from './intensity.js';
 import { solveBandGains } from './solver.js';
 
 /**
@@ -54,7 +55,12 @@ export class EqGraph {
     this.bands = buildBands();
     this.sampleRate = ctx.sampleRate;
 
-    /** What the user asked for, per band. The solver turns this into filter gains. */
+    /** Canonical 1x curve. Intensity is always derived from this, never accumulated. */
+    this.baseRequestedDb = new Array(this.bands.length).fill(0);
+    this.intensity = DEFAULT_INTENSITY;
+    this.intensityMultiplier = 1;
+    this.intensityClampedBands = [];
+    /** Audible, safely bounded curve. The solver turns this into filter gains. */
     this.requestedDb = new Array(this.bands.length).fill(0);
     /** What we actually set on the filters. */
     this.solvedDb = new Array(this.bands.length).fill(0);
@@ -188,17 +194,47 @@ export class EqGraph {
     }
   }
 
-  /** @param {number} index @param {number} db */
+  _refreshIntensityCurve() {
+    const scaled = applyIntensity(this.baseRequestedDb, this.intensity);
+    this.baseRequestedDb = this.bands.map((_, i) => scaled.canonicalDb[i] ?? 0);
+    this.intensity = scaled.id;
+    this.intensityMultiplier = scaled.multiplier;
+    this.requestedDb = this.bands.map((_, i) => scaled.effectiveDb[i] ?? 0);
+    this.intensityClampedBands = scaled.clampedIndices.filter((i) => i < this.bands.length);
+  }
+
+  /**
+   * @param {number} index
+   * @param {number} db audible dB at the currently selected intensity
+   */
   setBandGain(index, db) {
     if (index < 0 || index >= this.bands.length) throw new RangeError(`band ${index}`);
-    this.requestedDb[index] = clampGainDb(db);
+    this.baseRequestedDb[index] = baseGainFromEffective(db, this.intensity);
+    this._refreshIntensityCurve();
     return this._apply();
   }
 
-  /** @param {number[]} gainsDb */
+  /** Set the canonical 1x curve (presets, reset and restored state use this path). */
   setCurve(gainsDb) {
-    this.requestedDb = this.bands.map((_, i) => clampGainDb(gainsDb[i] ?? 0));
+    this.baseRequestedDb = this.bands.map((_, i) => clampGainDb(gainsDb[i] ?? 0));
+    this._refreshIntensityCurve();
     return this._apply();
+  }
+
+  /** Re-derive the audible curve from the canonical base; never compounds. */
+  setIntensity(intensity) {
+    this.intensity = normalizeIntensity(intensity);
+    this._refreshIntensityCurve();
+    return this._apply();
+  }
+
+  intensityInfo() {
+    return {
+      id: this.intensity,
+      multiplier: this.intensityMultiplier,
+      clampedIndices: this.intensityClampedBands.slice(),
+      clamped: this.intensityClampedBands.length > 0,
+    };
   }
 
   /** @param {boolean} on */

@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AudioLab — intensity tests</title>
+<style>
+ body{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:1.2rem;background:#111;color:#ddd}
+ pre{white-space:pre-wrap}.pass{color:#4caf50}.fail{color:#ff5252}
+</style>
+<h1 style="font-size:14px">Global EQ intensity</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { EqGraph } from '../dsp/graph.js';
+import {
+  applyIntensity, baseGainFromEffective, DEFAULT_INTENSITY,
+  intensityMultiplier, normalizeIntensity,
+} from '../dsp/intensity.js';
+
+const out=document.getElementById('out'); const L=[]; let pass=0, fail=0;
+const log=(s='',c)=>{L.push(c?`<span class="${c}">${s}</span>`:s);out.innerHTML=L.join('\n');};
+function eq(name,actual,expected){const ok=actual===expected;ok?pass++:fail++;log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(55)} ${actual}${ok?'':` (expected ${expected})`}`,ok?'pass':'fail');}
+function arr(name,actual,expected){eq(name,JSON.stringify(actual),JSON.stringify(expected));}
+function near(name,actual,expected,tol=1e-9){const ok=Math.abs(actual-expected)<=tol;ok?pass++:fail++;log(`  ${ok?'PASS':'FAIL'}  ${name.padEnd(55)} ${actual}${ok?'':` (expected ${expected} ±${tol})`}`,ok?'pass':'fail');}
+
+log('\nPure scaling');
+eq('default is legacy min', DEFAULT_INTENSITY, 'min');
+eq('unknown persisted value falls back to min', normalizeIntensity('loud'), 'min');
+eq('med multiplier', intensityMultiplier('med'), 2);
+eq('max multiplier', intensityMultiplier('max'), 3);
+arr('base [+2,-1,+3] at med', applyIntensity([2,-1,3], 'med').effectiveDb, [4,-2,6]);
+arr('base [+2,-1,+3] at max', applyIntensity([2,-1,3], 'max').effectiveDb, [6,-3,9]);
+arr('flat stays flat at max', applyIntensity([0,0,0], 'max').effectiveDb, [0,0,0]);
+
+const limited=applyIntensity([9,-6,3,0], 'max');
+arr('safe band limit is applied honestly', limited.effectiveDb, [12,-12,9,0]);
+arr('clamped band indices are reported', limited.clampedIndices, [0,1]);
+arr('canonical curve survives limiting', limited.canonicalDb, [9,-6,3,0]);
+near('manual +8 dB at med stores +4 dB base', baseGainFromEffective(8,'med'), 4);
+near('manual -9 dB at max stores -3 dB base', baseGainFromEffective(-9,'max'), -3);
+
+log('\nGraph integration');
+const ctx=new AudioContext();
+const graph=new EqGraph(ctx,ctx.createGain());
+const base=[2,-1,3,0,0,0,0,0,0,0];
+graph.setCurve(base);
+graph.setEnabled(true);
+graph.setIntensity('max');
+arr('graph max derives from canonical base', graph.requestedDb, [6,-3,9,0,0,0,0,0,0,0]);
+graph.setIntensity('med');
+arr('max -> med does not accumulate', graph.requestedDb, [4,-2,6,0,0,0,0,0,0,0]);
+graph.setIntensity('max');
+arr('med -> max remains exactly 3x base', graph.requestedDb, [6,-3,9,0,0,0,0,0,0,0]);
+graph.setIntensity('min');
+arr('returning to min restores exact base', graph.requestedDb, base);
+
+graph.setIntensity('max');
+graph.setBandGain(0,6);
+near('manual edit changes audible value immediately', graph.requestedDb[0], 6);
+near('manual edit stores inverse-scaled base', graph.baseRequestedDb[0], 2);
+graph.setIntensity('min');
+near('manual max edit is reversible at min', graph.requestedDb[0], 2);
+graph.setIntensity('max');
+near('manual max edit returns exactly', graph.requestedDb[0], 6);
+
+graph.setCurve([9,-6,3,0,0,0,0,0,0,0]);
+arr('graph reports intensity-clamped bands', graph.intensityInfo().clampedIndices, [0,1]);
+arr('graph preserves base through clamp', graph.baseRequestedDb.slice(0,3), [9,-6,3]);
+arr('solver receives the honest limited request', graph.requestedDb.slice(0,3), [12,-12,9]);
+graph.setIntensity('min');
+arr('removing intensity restores unclamped base', graph.requestedDb.slice(0,3), [9,-6,3]);
+
+log(fail===0?`\nALL ${pass} ASSERTIONS PASSED`:`\n${fail} FAILED, ${pass} passed`,fail?'fail':'pass');
+window.__RESULTS__={pass,fail};
+document.title=fail===0?'PASS':'FAIL';
+</script>

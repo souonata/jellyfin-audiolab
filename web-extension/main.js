@@ -13,8 +13,9 @@ import { AudioLab } from './bootstrap.js';
 import { EqButton, autoMount } from './ui/button.js';
 import { isProcessable, statusText } from './integration/classifier.js';
 import { resolveGain, Mode, DEFAULT_TARGET, AlbumGainCache } from '../dsp/loudness.js';
+import { intensitySettings } from './settings.js';
 
-const VERSION = '0.1.9';
+const VERSION = '0.1.10';
 
 async function start() {
   // bootstrap.js already ran its early claim on import and left the instance here.
@@ -94,9 +95,31 @@ async function start() {
     return undefined;
   };
 
+  const currentUserId = () => {
+    try {
+      return window.ApiClient && window.ApiClient.getCurrentUserId
+        ? window.ApiClient.getCurrentUserId() : null;
+    } catch { return null; }
+  };
+
+  // AudioLab already owns one browser setting (Jellyfin normalization), so intensity
+  // follows the same per-user boundary. A missing key deliberately means min/1x: old
+  // users hear byte-for-byte the curve they heard before this control existed.
+  let intensityUserId = null;
+  const syncIntensityUser = () => {
+    const uid = currentUserId();
+    if (uid && uid !== intensityUserId) {
+      intensityUserId = uid;
+      lab.graph.setIntensity(intensitySettings.read(localStorage, uid));
+    }
+    return uid;
+  };
+  syncIntensityUser();
+
   const getStatus = () => {
     // Cheap and idempotent once it succeeds. See wirePlaybackManager().
     wirePlaybackManager();
+    syncIntensityUser();
     const state = lab.reclassify();
     return {
       state,
@@ -108,7 +131,14 @@ async function start() {
     };
   };
 
-  const button = new EqButton({ graph: lab.graph, getStatus });
+  const button = new EqButton({
+    graph: lab.graph,
+    getStatus,
+    onIntensityChange: (intensity) => {
+      const uid = syncIntensityUser();
+      if (uid) intensitySettings.write(localStorage, uid, intensity);
+    },
+  });
   autoMount(button);
   lab.button = button;
 
@@ -189,8 +219,7 @@ async function start() {
 
   // Re-assert per-user state when Jellyfin switches user without a reload.
   try {
-    const uid = window.ApiClient && window.ApiClient.getCurrentUserId
-      ? window.ApiClient.getCurrentUserId() : null;
+    const uid = currentUserId();
     if (uid) lab.takeOverNormalization(uid);
   } catch { /* ignore */ }
 
