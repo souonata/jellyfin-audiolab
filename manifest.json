@@ -2,7 +2,7 @@
   {
     "guid": "32f7ead3-1770-506b-9682-fb75f139b367",
     "name": "AudioLab",
-    "description": "A browser-side 10-band equalizer with global intensity control, loudness normalization and a peak limiter for Jellyfin's web music player. Unofficial; not affiliated with or endorsed by the Jellyfin project.",
+    "description": "A browser-side 10-band equalizer with global intensity control, loudness normalization and a peak limiter for Jellyfin web music, movies and series. Unofficial; not affiliated with or endorsed by the Jellyfin project.",
     "overview": "Browser-side equalizer and audio tools for Jellyfin web",
     "owner": "souonata",
     "category": "General",
@@ -10,7 +10,7 @@
     "versions": [
       {
         "version": "0.2.2.0",
-        "changelog": "",
+        "changelog": "Adds experimental equalizer support for locally played movies and series in Jellyfin Web, with a separate low-latency graph, OSD control, multichannel limiter preservation, and Cinema/Dialogue/TV/Action presets. Includes lifecycle, CORS/remote/Safari safety gates and fixes late OSD mounting plus preset-status synchronization.",
         "targetAbi": "10.11.0.0",
         "sourceUrl": "https://github.com/souonata/jellyfin-audiolab/releases/download/v0.2.2/audiolab_0.2.2.zip",
         "checksum": "fd29c496b1103499fa1e950ff8b8a649",
