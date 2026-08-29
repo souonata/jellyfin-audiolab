@@ -2,8 +2,8 @@
   {
     "guid": "32f7ead3-1770-506b-9682-fb75f139b367",
     "name": "AudioLab",
-    "description": "A 10-band equalizer, loudness normalization and a peak limiter for Jellyfin's web music player. All audio processing happens in the browser. Unofficial; not affiliated with or endorsed by the Jellyfin project.",
-    "overview": "Equalizer for the Jellyfin web player",
+    "description": "A browser-side 10-band equalizer with global intensity control, loudness normalization and a peak limiter for Jellyfin's web music player. Unofficial; not affiliated with or endorsed by the Jellyfin project.",
+    "overview": "Browser-side equalizer and audio tools for Jellyfin web",
     "owner": "souonata",
     "category": "General",
     "imageUrl": "",
