@@ -33,6 +33,21 @@ Over plain `http://` the equalizer still works, but the limiter does not load �
 because headroom then falls back to a conservative peak-safe rule, **presets sound
 audibly quieter** (measured: −2.6 LU versus −0.04 LU for the Rock preset).
 
+## Global intensity
+
+The equalizer panel has three compact intensity levels: **min**, **med** and **max**.
+They apply the selected curve at 1×, 2× or 3× its distance from flat. `min` is the
+default and is exactly the sound AudioLab used before this control existed.
+
+Intensity is always calculated from a canonical 1× curve, so repeatedly switching
+between the three levels never compounds the gain. Sliders and readouts show the value
+you are actually hearing. If you edit a band while `med` or `max` is selected, AudioLab
+updates the base curve by the inverse multiplier, making the edit fully reversible.
+
+Bands remain inside the safe ±12 dB range. If a 2× or 3× curve reaches that limit, the
+panel says how many bands were limited, draws the delivered response and preserves the
+original base curve. Flat remains flat at every intensity.
+
 ---
 
 ## What it actually does
@@ -94,6 +109,10 @@ The end-to-end test exists because roughly 240 unit assertions across three engi
 passed while this project broke playback on a live server — twice. Every defect was an
 integration or ordering problem that no unit test was shaped to see. If you change
 anything on the media path, that test is the one that matters.
+
+## Changelog
+
+Release notes are maintained in [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 
