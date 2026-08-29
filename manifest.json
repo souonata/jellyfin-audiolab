@@ -9,6 +9,14 @@
     "imageUrl": "",
     "versions": [
       {
+        "version": "0.2.2.0",
+        "changelog": "",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/souonata/jellyfin-audiolab/releases/download/v0.2.2/audiolab_0.2.2.zip",
+        "checksum": "fd29c496b1103499fa1e950ff8b8a649",
+        "timestamp": "2026-08-29T23:01:09Z"
+      },
+      {
         "version": "0.1.10.0",
         "changelog": "Adds compact min/med/max EQ intensity controls (1x/2x/3x) with a canonical reversible curve, honest safe-limit feedback, per-user persistence, and preserved headroom/limiter behavior. Includes responsive UI, accessibility, DSP/integration coverage, and a cross-platform plugin build.",
         "targetAbi": "10.11.0.0",
